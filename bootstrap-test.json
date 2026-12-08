@@ -1,7 +1,7 @@
 {
-    "version":  "2026.12.08.4",
+    "version":  "2026.12.08.5",
     "files":  {
-                  "App/LaunchControl.ps1":  "EF752DFCEB0B38B67336F709F3EB6CBCC8182BD23650656898F184BB3DC52259",
+                  "App/LaunchControl.ps1":  "508854B7FA6971E3B133BCACB307189F8094429F1A31AA80C592711477905016",
                   "Start.ps1":  "7CECC76F5579D7A652B6DFE077F1752DE663A0172048D90794D58CE3C7B5B793"
               }
 }

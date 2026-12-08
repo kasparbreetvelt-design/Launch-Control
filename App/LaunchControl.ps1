@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $local=Join-Path $env:LOCALAPPDATA 'LaunchControl'
 $cfgFile=Join-Path $local 'modules.json'
-$version='2026.12.08.4'
+$version='2026.12.08.5'
 $definitions=[ordered]@{
  extension=@{Name='Chrome-extensie';Kind='extension'}
  application=@{Name='Windows-app';Kind='application'}
@@ -118,6 +118,10 @@ function DisableModule($key){
 }
 $f=New-Object Windows.Forms.Form
 $f.Text='Launch Control | '+$version+' TEST';$f.Size=New-Object Drawing.Size(840,635)
+$lcIconBase64='AAABAAEAQEAAAAEAIAD6AQAAFgAAAIlQTkcNChoKAAAADUlIRFIAAABAAAAAQAgGAAAAqmlx3gAAAAFzUkdCAK7OHOkAAAAEZ0FNQQAAsY8L/GEFAAAACXBIWXMAAA7DAAAOwwHHb6hkAAABj0lEQVR4Xu2WMW7CQBREcwZXKSMqKg4ALRUFLZE4BB3XQJyCKhIX4AYchFssEECJ2T/fNna0zuwUr5p1pPdYiN/eiyLkzHeAr49hdiiAAigADvAYmUCOCuCNTCBHBfBGJpCjAngjE8hRAbyRCeSoAN7IBHJUAG9kAjkqgDcygRwVwBuZQI4K4I1MIMcOA4zC/rAIp8PnnWlYmecqmIzDsfR3yuyXxjM1QI79CVAh/uC4HtjPV4Ac+xFgOf31nA9fAFN+HraT+OxsPWcLMAjb3dO134yMc+1BjmkDRJ9+w9+NBiDHpAFWm/Kn/+r1rgNyTBjg+bz9ve8K5NijAH93/a8gRwXwxma0DZDdVyD+F/jqa24dkGPCAPF/gdNuHGbGuS5AjkkDmO//Wb0IXYhugfPs9ew/ehXGlCWM12EHwgA37JsQQxvgRsVtaPH7gBw7DNBvkKMCeCMTyFEBvJEJ5KgA3sgEclQAb2QCOSqANzKBHBXAG5lAjgrgjUwgRwWwxhxQAAVQgJ8AOZN5gCKcAbSCsdzvs0BaAAAAAElFTkSuQmCC'
+$iconStream=New-Object IO.MemoryStream(,[Convert]::FromBase64String($lcIconBase64))
+$lcIcon=New-Object Drawing.Icon($iconStream)
+$f.Icon=$lcIcon;$f.ShowIcon=$true;$f.ShowInTaskbar=$true
 $f.StartPosition='CenterScreen';$f.BackColor=$bg;$f.ForeColor=$white
 $f.Font=New-Object Drawing.Font('Segoe UI',10)
 function Label($parent,$text,$x,$y,$w,$h,$size=10){
@@ -209,9 +213,23 @@ foreach($key in $definitions.Keys){
 }
 Refresh
 if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();$f.Close();$f.Dispose();Write-Output "UI_TEST_OK";return}
+$script:quit=$false
+$tray=New-Object Windows.Forms.NotifyIcon
+$tray.Icon=$lcIcon;$tray.Text='Launch Control TEST'
+$menu=New-Object Windows.Forms.ContextMenuStrip
+function ShowLC{
+ $f.Show();$f.WindowState='Normal';$f.TopMost=$true;$f.Activate();$f.TopMost=$false
+}
+[void]$menu.Items.Add('Launch Control openen',$null,{ShowLC})
+[void]$menu.Items.Add('Afsluiten',$null,{$script:quit=$true;$f.Close()})
+$tray.ContextMenuStrip=$menu
+$tray.Add_DoubleClick({ShowLC})
+$f.Add_FormClosing({param($sender,$event)if(!$script:quit -and $event.CloseReason -eq 'UserClosing'){$event.Cancel=$true;$f.Hide();$tray.ShowBalloonTip(2000,'Launch Control','Launch Control blijft actief in het systeemvak.','Info')}})
 $f.Add_Shown({
+ ShowLC
  Feedback "Launch Control $version - gereed."
  if($env:LC_READY_FILE){try{[IO.File]::WriteAllText($env:LC_READY_FILE,$version)}catch{}}
+ $tray.ShowBalloonTip(2000,'Launch Control','Gereed - programma is geopend.','Info')
 })
 $timer=New-Object Windows.Forms.Timer;$timer.Interval=5000;$timer.Add_Tick({Refresh});$timer.Start()
-try{[void]$f.ShowDialog()}finally{$timer.Dispose();$f.Dispose()}
+try{$tray.Visible=$true;[Windows.Forms.Application]::Run($f)}finally{$timer.Dispose();$tray.Visible=$false;$tray.Dispose();$menu.Dispose();$f.Dispose();$lcIcon.Dispose();$iconStream.Dispose()}

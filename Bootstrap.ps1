@@ -38,7 +38,13 @@ try{
   $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Launch Control TEST.lnk'))
   $shortcut.TargetPath=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $shortcut.Arguments='-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+$target+'\Start.ps1" -Channel test'
-  $shortcut.WorkingDirectory=$target;$shortcut.Save()
+  $iconMatch=[regex]::Match([IO.File]::ReadAllText("$target\App\LaunchControl.ps1"),'(?m)^\$lcIconBase64=''([A-Za-z0-9+/=]+)''')
+ if($iconMatch.Success){
+  $iconPath=Join-Path $target 'LaunchControl.ico'
+  [IO.File]::WriteAllBytes($iconPath,[Convert]::FromBase64String($iconMatch.Groups[1].Value))
+  $shortcut.IconLocation=$iconPath+',0'
+ }
+ $shortcut.WorkingDirectory=$target;$shortcut.Save()
  }catch{
   if(Test-Path $backup){Copy-Item "$backup\*" $target -Recurse -Force};throw
  }
