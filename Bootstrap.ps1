@@ -19,6 +19,7 @@ try{
  foreach($name in @('Start.ps1','App/LaunchControl.ps1')){
   $hash=$manifest.files.PSObject.Properties[$name].Value
   if($hash -notmatch '^[A-Fa-f0-9]{64}$' -or (Get-FileHash (Join-Path $stage $name) -Algorithm SHA256).Hash -ne $hash){throw "Hashcontrole mislukt: $name"}
+  Unblock-File -LiteralPath (Join-Path $stage $name)
   $tokens=$null;$errs=$null;[void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $stage $name),[ref]$tokens,[ref]$errs)
   if($errs.Count){throw "Syntaxcontrole mislukt: $name"}
  }
@@ -33,12 +34,14 @@ try{
   Copy-Item "$stage\App\LaunchControl.ps1" "$target\App" -Force
   $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Launch Control TEST.lnk'))
   $shortcut.TargetPath=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  $shortcut.Arguments='-NoProfile -STA -WindowStyle Hidden -File "'+$target+'\Start.ps1" -Channel test'
+  $shortcut.Arguments='-NoProfile -STA -ExecutionPolicy RemoteSigned -File "'+$target+'\Start.ps1" -Channel test'
   $shortcut.WorkingDirectory=$target;$shortcut.Save()
  }catch{
   if(Test-Path $backup){Copy-Item "$backup\*" $target -Recurse -Force};throw
  }
  'Launch Control TEST geïnstalleerd. Bestaande lokale configuratie blijft behouden.'
- Start-Process $shortcut.TargetPath -ArgumentList $shortcut.Arguments
+ $launch=Start-Process $shortcut.TargetPath -ArgumentList $shortcut.Arguments -PassThru
+ Start-Sleep -Seconds 3
+ if($launch.HasExited -and $launch.ExitCode -ne 0){throw "Launch Control opstartfout: $($launch.ExitCode)"}
 }catch{Write-Host ('Installatie afgebroken: '+$_.Exception.Message) -ForegroundColor Red;throw}
 finally{if(Test-Path $stage){Remove-Item $stage -Recurse -Force}}

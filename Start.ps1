@@ -23,7 +23,8 @@ if(!$NoUpdate){
    $file=Join-Path $stage 'LaunchControl.ps1'
    Invoke-WebRequest -UseBasicParsing -Uri ($base+'versions/'+$manifest.version+'/LaunchControl.ps1') -OutFile $file -TimeoutSec 12
    if((Get-FileHash $file -Algorithm SHA256).Hash -ne $manifest.sha256){throw 'Hashcontrole mislukt'}
-   $p=Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -File "'+$file+'" -SelfTest') -Wait -PassThru -WindowStyle Hidden
+   Unblock-File -LiteralPath $file
+   $p=Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy RemoteSigned -File "'+$file+'" -SelfTest') -Wait -PassThru -WindowStyle Hidden
    if($p.ExitCode -ne 0){throw 'Zelftest mislukt'}
    $target=Join-Path $releases $manifest.version
    if(Test-Path $target){throw 'Versiemap bestaat al; geen overschrijving'}
@@ -39,9 +40,10 @@ if(!$current -or !(Test-Path "$current\LaunchControl.ps1")){
  $current=Join-Path $PSScriptRoot 'App'
 }
 if($SelfTest){& "$current\LaunchControl.ps1" -SelfTest;return}
-$p=Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -File "'+$current+'\LaunchControl.ps1"') -WindowStyle Hidden -Wait -PassThru
+$p=Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy RemoteSigned -File "'+$current+'\LaunchControl.ps1"') -WindowStyle Hidden -Wait -PassThru
 if($p.ExitCode -ne 0 -and $previous -and $previous -ne $current -and (Test-Path "$previous\LaunchControl.ps1")){
  if($old){$old|Set-Content "$pointer.tmp" -Encoding ASCII;Move-Item "$pointer.tmp" $pointer -Force}else{Remove-Item $pointer -Force -ErrorAction SilentlyContinue}
  $env:LC_UPDATE_STATUS='Teruggevallen op vorige versie'
- Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -File "'+$previous+'\LaunchControl.ps1"') -WindowStyle Hidden
+ Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy RemoteSigned -File "'+$previous+'\LaunchControl.ps1"') -WindowStyle Hidden
 }
+if($p.ExitCode -ne 0 -and $previous -eq $current){throw "Launch Control kon niet starten (exitcode $($p.ExitCode))."}
