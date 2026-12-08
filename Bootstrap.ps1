@@ -4,6 +4,7 @@ $repo='kasparbreetvelt-design/Launch-Control'
 $stage=Join-Path ([IO.Path]::GetTempPath()) ('LaunchControl-'+[guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory "$stage\App" -Force|Out-Null
 try{
+ Write-Host "[1/4] Installatiebestanden ophalen..."
  if($Offline){
   $manifest=Get-Content "$PSScriptRoot\bootstrap-test.json" -Raw|ConvertFrom-Json
   foreach($name in @('Start.ps1','App/LaunchControl.ps1')){Copy-Item (Join-Path $PSScriptRoot $name) (Join-Path $stage $name)}
@@ -15,6 +16,7 @@ try{
   $manifest=Invoke-RestMethod ($base+'bootstrap-test.json') -TimeoutSec 15
   foreach($name in @('Start.ps1','App/LaunchControl.ps1')){Invoke-WebRequest -UseBasicParsing -Uri ($base+$name) -OutFile (Join-Path $stage $name) -TimeoutSec 30}
  }
+ Write-Host "[2/4] Bestanden controleren..."
  if($manifest.version -notmatch '^\d{4}\.\d{2}\.\d{2}\.\d+$'){throw 'Versienummer ongeldig'}
  foreach($name in @('Start.ps1','App/LaunchControl.ps1')){
   $hash=$manifest.files.PSObject.Properties[$name].Value
@@ -25,6 +27,7 @@ try{
  }
  & "$stage\App\LaunchControl.ps1" -SelfTest
  if($VerifyOnly){'VERIFIED '+$manifest.version;return}
+ Write-Host "[3/4] Installeren en snelkoppeling maken..."
  $target=Join-Path $env:LOCALAPPDATA 'LaunchControl\Launcher'
  $backup=Join-Path $env:LOCALAPPDATA ('LaunchControl\Backups\'+(Get-Date -Format yyyyMMdd-HHmmss)+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
  if(Test-Path $target){New-Item -ItemType Directory (Split-Path $backup) -Force|Out-Null;Copy-Item $target $backup -Recurse -Force}
@@ -40,8 +43,16 @@ try{
   if(Test-Path $backup){Copy-Item "$backup\*" $target -Recurse -Force};throw
  }
  'Launch Control TEST geïnstalleerd. Bestaande lokale configuratie blijft behouden.'
- $launch=Start-Process $shortcut.TargetPath -ArgumentList $shortcut.Arguments -PassThru
- Start-Sleep -Seconds 3
- if($launch.HasExited -and $launch.ExitCode -ne 0){throw "Launch Control opstartfout: $($launch.ExitCode)"}
+ Write-Host "[4/4] Launch Control openen..."
+ $ready=Join-Path ([IO.Path]::GetTempPath()) ('LC-ready-'+[guid]::NewGuid().ToString('N')+'.txt')
+ $env:LC_READY_FILE=$ready
+ try{
+  $launch=Start-Process $shortcut.TargetPath -ArgumentList $shortcut.Arguments -PassThru
+  $until=(Get-Date).AddSeconds(45)
+  while(!(Test-Path $ready) -and (Get-Date) -lt $until -and !$launch.HasExited){Start-Sleep -Milliseconds 500}
+  if(Test-Path $ready){Write-Host ('GEREED - Launch Control '+(Get-Content $ready -Raw)+' is geopend.') -ForegroundColor Green}
+  elseif($launch.HasExited -and $launch.ExitCode -ne 0){throw "Launch Control opstartfout: $($launch.ExitCode)"}
+  else{Write-Warning 'Installatie klaar, maar het openen van het venster is nog niet bevestigd. Controleer het bureaublad of startup.log.'}
+ }finally{Remove-Item Env:\LC_READY_FILE -ErrorAction SilentlyContinue;Remove-Item $ready -ErrorAction SilentlyContinue}
 }catch{Write-Host ('Installatie afgebroken: '+$_.Exception.Message) -ForegroundColor Red;throw}
 finally{if(Test-Path $stage){Remove-Item $stage -Recurse -Force}}

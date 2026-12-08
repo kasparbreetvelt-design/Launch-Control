@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $local=Join-Path $env:LOCALAPPDATA 'LaunchControl'
 $cfgFile=Join-Path $local 'modules.json'
-$version='2026.12.08.3'
+$version='2026.12.08.4'
 $definitions=[ordered]@{
  extension=@{Name='Chrome-extensie';Kind='extension'}
  application=@{Name='Windows-app';Kind='application'}
@@ -117,7 +117,7 @@ function DisableModule($key){
  # External app and browser sessions are not force-terminated.
 }
 $f=New-Object Windows.Forms.Form
-$f.Text='Launch Control | '+$version+' TEST';$f.Size=New-Object Drawing.Size(840,600)
+$f.Text='Launch Control | '+$version+' TEST';$f.Size=New-Object Drawing.Size(840,635)
 $f.StartPosition='CenterScreen';$f.BackColor=$bg;$f.ForeColor=$white
 $f.Font=New-Object Drawing.Font('Segoe UI',10)
 function Label($parent,$text,$x,$y,$w,$h,$size=10){
@@ -132,6 +132,13 @@ function Button($parent,$text,$x,$y,$w,$h,$action){
 [void](Label $f ('V'+$version+' TEST | Lokale configuratie') 23 54 760 25)
 $updateInfo='Updatecontrole: '+$env:LC_UPDATE_STATUS
 [void](Label $f $updateInfo 23 79 760 24 9)
+$feedback=Label $f 'Gereed - kies een onderdeel.' 23 532 765 48 10
+$feedback.ForeColor=$white
+function Feedback($message,$kind='ready'){
+ $feedback.Text=(Get-Date -Format 'HH:mm:ss')+' | '+$message
+ $feedback.ForeColor=switch($kind){'error'{[Drawing.ColorTranslator]::FromHtml('#FF967D')};'busy'{$gold};default{[Drawing.ColorTranslator]::FromHtml('#83D6A4')}}
+ $feedback.Refresh()
+}
 $cards=@{}
 function Refresh{
  foreach($key in $definitions.Keys){
@@ -152,22 +159,59 @@ foreach($key in $definitions.Keys){
  $toggle=Button $p 'UIT' 12 82 90 30 {
   param($sender,$event)
   $k=[string]$sender.Tag
+  $name=$definitions[$k].Name
+  Feedback "$name - bezig..." 'busy'
   try{
-   if($cfg[$k].enabled){DisableModule $k;$cfg[$k].enabled=$false}
-   else{if(!(ValidateTarget $k)){if(!(SetupModule $k)){Refresh;return}};$cfg[$k].enabled=$true;if($definitions[$k].Kind -eq 'service'){StartModule $k}}
-   Save
-  }catch{Msg $_.Exception.Message;$cfg[$k].enabled=$false}
+   if($cfg[$k].enabled){
+    DisableModule $k;$cfg[$k].enabled=$false;Save
+    Feedback "$name - uitgeschakeld in Launch Control."
+   }else{
+    if(!(ValidateTarget $k)){if(!(SetupModule $k)){Feedback "$name - installatie niet afgerond." 'busy';Refresh;return}}
+    $cfg[$k].enabled=$true
+    if($definitions[$k].Kind -eq 'service'){StartModule $k}
+    Save
+    if($definitions[$k].Kind -eq 'extension'){Feedback "$name - map ingesteld; afronden in Chrome." 'busy'}
+    else{Feedback "$name - instellingen opgeslagen. $(Status $k)"}
+   }
+  }catch{Feedback "$name - fout: $($_.Exception.Message)" 'error';Msg $_.Exception.Message;$cfg[$k].enabled=$false}
   Refresh
  }
  $toggle.Tag=$key
- $open=Button $p 'Openen / starten' 110 82 135 30 {param($sender,$event)try{StartModule ([string]$sender.Tag)}catch{Msg $_.Exception.Message};Refresh}
+ $open=Button $p 'Openen / starten' 110 82 135 30 {
+  param($sender,$event)
+  $k=[string]$sender.Tag;$name=$definitions[$k].Name
+  Feedback "$name - start aangevraagd..." 'busy'
+  try{
+   StartModule $k
+   if($definitions[$k].Kind -eq 'extension'){Feedback "$name - handmatige actie in Chrome." 'busy'}
+   elseif($definitions[$k].Kind -eq 'link'){Feedback "$name - browser geopend; aanmelding niet gecontroleerd."}
+   else{Feedback "$name - startopdracht uitgevoerd. $(Status $k)"}
+  }catch{Feedback "$name - fout: $($_.Exception.Message)" 'error';Msg $_.Exception.Message}
+  Refresh
+ }
  $open.Tag=$key
- $settings=Button $p 'Instellen' 253 82 113 30 {param($sender,$event)try{if(SetupModule ([string]$sender.Tag)){Save}}catch{Msg $_.Exception.Message};Refresh}
+ $settings=Button $p 'Instellen' 253 82 113 30 {
+  param($sender,$event)
+  $k=[string]$sender.Tag;$name=$definitions[$k].Name
+  Feedback "$name - instellingen openen..." 'busy'
+  try{
+   if(SetupModule $k){
+    Save
+    if($definitions[$k].Kind -eq 'extension'){Feedback "$name - map ingesteld; afronden in Chrome." 'busy'}
+    else{Feedback "$name - instellingen opgeslagen."}
+   }else{Feedback "$name - niet afgerond." 'busy'}
+  }catch{Feedback "$name - fout: $($_.Exception.Message)" 'error';Msg $_.Exception.Message}
+  Refresh
+ }
  $settings.Tag=$key
  $cards[$key]=@{state=$state;toggle=$toggle;open=$open}
  $i++
 }
 Refresh
 if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();$f.Close();$f.Dispose();Write-Output "UI_TEST_OK";return}
+$f.Add_Shown({
+ Feedback "Launch Control $version - gereed."
+ if($env:LC_READY_FILE){try{[IO.File]::WriteAllText($env:LC_READY_FILE,$version)}catch{}}
+})
 $timer=New-Object Windows.Forms.Timer;$timer.Interval=5000;$timer.Add_Tick({Refresh});$timer.Start()
 try{[void]$f.ShowDialog()}finally{$timer.Dispose();$f.Dispose()}
