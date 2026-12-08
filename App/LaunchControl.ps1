@@ -116,7 +116,7 @@ public static class LCIdle {
 }
 
 $cfgFile=Join-Path $local 'modules.json'
-$version='2026.12.08.6'
+$version='2026.12.08.7'
 $definitions=[ordered]@{
  extension=@{Name='Chrome-extensie';Kind='extension'}
  application=@{Name='Windows-app';Kind='application'}
@@ -257,10 +257,25 @@ function Button($parent,$text,$x,$y,$w,$h,$action){
  $b=New-Object Windows.Forms.Button;$b.Text=$text;$b.SetBounds($x,$y,$w,$h)
  $b.FlatStyle='Flat';$b.FlatAppearance.BorderSize=0;$b.UseVisualStyleBackColor=$false;$b.BackColor=$red;$b.ForeColor=$white;$b.Add_Click($action);$parent.Controls.Add($b);return $b
 }
-[void](Label $f 'Launch Control' 20 12 600 42 23)
-[void](Label $f ('V'+$version+' TEST | Lokale configuratie') 23 54 760 25)
+$header=New-Object Windows.Forms.Panel
+$header.SetBounds(0,0,$f.ClientSize.Width,139)
+$header.Anchor='Top,Left,Right';$header.BackColor=[Drawing.ColorTranslator]::FromHtml('#1E1919')
+$f.Controls.Add($header)
+[void](Label $header 'KT  /  LAUNCH CONTROL' 22 8 500 20 9)
+$headerTitle=Label $header 'Launch Control' 20 27 500 38 23
+$headerTitle.ForeColor=$white
+[void](Label $header ('V'+$version+' TEST | Lokale configuratie') 23 66 580 20 10)
 $updateInfo='Updatecontrole: '+$env:LC_UPDATE_STATUS
-[void](Label $f $updateInfo 23 79 760 24 9)
+[void](Label $header $updateInfo 23 85 580 17 9)
+$refreshTop=Button $header 'Vernieuwen' ($header.ClientSize.Width-158) 29 136 34 {
+ try{
+  Refresh
+  if($script:pageId -eq 'services'){RefreshBg}
+  if($script:pageId -eq 'files'){RefreshFolders}
+  Feedback 'Overzicht vernieuwd.'
+ }catch{Feedback $_.Exception.Message 'error'}
+}
+$refreshTop.Anchor='Top,Right'
 $feedback=Label $f 'Gereed - kies een onderdeel.' 23 540 790 48 10
 $feedback.ForeColor=$white;$feedback.Anchor='Bottom,Left,Right'
 function Feedback($message,$kind='ready'){
@@ -296,14 +311,21 @@ foreach($id in @('apps','services','links','files')){
  $page=New-Object Windows.Forms.Panel
  $page.SetBounds(20,141,795,383);$page.Anchor='Top,Bottom,Left,Right';$page.AutoScroll=$true;$page.BackColor=$bg;$page.Visible=$false
  $f.Controls.Add($page);$pages[$id]=$page
- $name=switch($id){'apps'{'Programmas'};'services'{'Achtergrondservices'};'links'{'Koppelingen'};'files'{'Werkplaatsbestanden'}}
- $btn=Button $f $name (20+195*$iNav) 105 185 30 {param($sender,$event)ShowPage ([string]$sender.Tag)}
+ $name=switch($id){'apps'{'Launch Control'};'services'{'Achtergrondservices'};'links'{'Koppelingen'};'files'{'WP-bestanden'}}
+ $btn=Button $header $name (20+195*$iNav) 105 185 30 {param($sender,$event)ShowPage ([string]$sender.Tag)}
  $btn.Tag=$id;$nav[$id]=$btn;$iNav++
 }
+function LayoutTopMenu{
+ $gap=8;$left=20;$width=[int][Math]::Floor(($header.ClientSize.Width-40-3*$gap)/4)
+ $i=0
+ foreach($k in $pages.Keys){$nav[$k].SetBounds(($left+$i*($width+$gap)),105,$width,30);$i++}
+}
+$header.Add_Resize({LayoutTopMenu})
+LayoutTopMenu
 $script:pageId='apps'
 function ShowPage($id){
  $script:pageId=$id
- foreach($k in $pages.Keys){$pages[$k].Visible=($k -eq $id);$nav[$k].BackColor=if($k -eq $id){$gold}else{$panel};$nav[$k].ForeColor=if($k -eq $id){$bg}else{$white}}
+ foreach($k in $pages.Keys){$pages[$k].Visible=($k -eq $id);$nav[$k].BackColor=if($k -eq $id){$gold}else{[Drawing.ColorTranslator]::FromHtml('#59472D')};$nav[$k].ForeColor=if($k -eq $id){$bg}else{$white}}
  if($id -eq 'services'){RefreshBg}
  if($id -eq 'files'){RefreshFolders}
 }
@@ -537,7 +559,7 @@ foreach($key in $definitions.Keys){
 }
 Refresh
 ShowPage 'apps'
-if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();foreach($page in $pages.Keys){ShowPage $page;[Windows.Forms.Application]::DoEvents()};ShowPage 'apps';$f.Close();$f.Dispose();Write-Output "UI_TEST_OK";return}
+if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();foreach($page in $pages.Keys){$nav[$page].PerformClick();[Windows.Forms.Application]::DoEvents();if($script:pageId -ne $page -or !$pages[$page].Visible -or $nav[$page].Parent -ne $header){throw "Menutest mislukt: $page"}};$nav['apps'].PerformClick();$refreshTop.PerformClick();$f.Close();$f.Dispose();Write-Output "UI_TEST_OK";return}
 $uiMutex=New-Object Threading.Mutex($false,'Local\LaunchControl-Public-UI')
 $uiLock=$false
 try{$uiLock=$uiMutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$uiLock=$true}
