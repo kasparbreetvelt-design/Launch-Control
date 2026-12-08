@@ -116,7 +116,7 @@ public static class LCIdle {
 }
 
 $cfgFile=Join-Path $local 'modules.json'
-$version='2026.12.08.8'
+$version='2026.12.08.9'
 $definitions=[ordered]@{
  extension=@{Name='Chrome-extensie';Kind='extension'}
  application=@{Name='Windows-app';Kind='application'}
@@ -168,7 +168,167 @@ function PickFile($label,$filter){
  try{if($d.ShowDialog() -eq 'OK'){return $d.FileName}}finally{$d.Dispose()}
  return ''
 }
+
+$privateConfig=Join-Path $local 'private-source.json'
+function GetPrivateSource{
+ if(Test-Path -LiteralPath $privateConfig){try{return [string](Get-Content -LiteralPath $privateConfig -Raw|ConvertFrom-Json).repository}catch{}}
+ return ''
+}
+function FindGh{
+ $cmd=Get-Command gh.exe -CommandType Application -ErrorAction SilentlyContinue|Select-Object -First 1
+ if($cmd){return $cmd.Source}
+ foreach($path in @("$env:ProgramFiles\GitHub CLI\gh.exe","$env:LOCALAPPDATA\Programs\GitHub CLI\gh.exe")){
+  if(Test-Path -LiteralPath $path -PathType Leaf){return $path}
+ }
+ return ''
+}
+function GitHubConnected{
+ $ErrorActionPreference='Continue';$gh=FindGh;if(!$gh){return $false}
+ try{& $gh auth status --hostname github.com 2>$null|Out-Null;return ($LASTEXITCODE -eq 0)}catch{return $false}
+}
+function LoginPrivate{
+ try{
+  $gh=FindGh
+  if(!$gh){
+   if([Windows.Forms.MessageBox]::Show('GitHub CLI ontbreekt. Officiele GitHub CLI via WinGet installeren?','Launch Control','YesNo') -ne 'Yes'){return}
+   $wg=Get-Command winget.exe -ErrorAction Stop
+   Feedback 'GitHub CLI installeren...' 'busy'
+   $p=Start-Process $wg.Source -ArgumentList 'install --id GitHub.cli --exact --source winget' -PassThru -Wait
+   if($p.ExitCode -ne 0){throw "GitHub CLI installatiecode: $($p.ExitCode)"}
+   $gh=FindGh;if(!$gh){throw 'GitHub CLI is geinstalleerd. Open Launch Control opnieuw als het programma nog niet gevonden wordt.'}
+  }
+  if(GitHubConnected){Feedback 'GitHub is al aangemeld.';RefreshPrivate;return}
+  Msg 'Log zelf in bij GitHub in het volgende venster. Launch Control leest of bewaart geen toegangstokens. Gebruik op een gedeelde pc bij voorkeur een apart account met beperkte toegang.'
+  Feedback 'GitHub-aanmelding bezig...' 'busy'
+  $p=Start-Process $gh -ArgumentList 'auth login --hostname github.com --web --git-protocol https' -Wait -PassThru
+  if($p.ExitCode -ne 0 -or !(GitHubConnected)){throw 'GitHub-aanmelding niet bevestigd.'}
+  Feedback 'GitHub-aanmelding bevestigd.'
+ }catch{Feedback $_.Exception.Message 'error';Msg $_.Exception.Message}
+ RefreshPrivate
+}
+function ValidRepo($repo){return ($repo -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -and $repo -notmatch '(^|/)\.{1,2}($|/)')}
+function SafeRepoPath($path){
+ if(!$path -or $path -match '[:\\\x00-\x1f]' -or $path.StartsWith('/')){throw 'Ongeldig repositorypad.'}
+ $parts=$path.Split('/')
+ foreach($part in $parts){if(!$part -or $part -in @('.','..')){throw 'Ongeldig repositorypad.'}}
+ return (($parts|ForEach-Object {[uri]::EscapeDataString($_)}) -join '/')
+}
+function GetGitHubFile($repo,$path,$ref,$output){
+ if(!(ValidRepo $repo)){throw 'Ongeldige repository.'}
+ $gh=FindGh;if(!$gh -or !(GitHubConnected)){throw 'Meld eerst aan bij GitHub.'}
+ $endpoint='repos/'+$repo+'/contents/'+(SafeRepoPath $path)
+ if($ref){if($ref -notmatch '^[0-9a-fA-F]{40}$'){throw 'Pakket moet aan een exacte commit gekoppeld zijn.'};$endpoint+='?ref='+$ref}
+ $psi=New-Object Diagnostics.ProcessStartInfo
+ $psi.FileName=$gh;$psi.Arguments='api --hostname github.com -H "Accept: application/vnd.github.raw+json" "'+$endpoint+'"'
+ $psi.UseShellExecute=$false;$psi.CreateNoWindow=$true;$psi.RedirectStandardOutput=$true;$psi.RedirectStandardError=$true
+ $p=New-Object Diagnostics.Process;$p.StartInfo=$psi
+ $fs=$null
+ try{
+  [void]$p.Start();$err=$p.StandardError.ReadToEndAsync()
+  $fs=[IO.File]::Open($output,[IO.FileMode]::CreateNew)
+  $copy=$p.StandardOutput.BaseStream.CopyToAsync($fs)
+  if(!$p.WaitForExit(180000)){try{$p.Kill()}catch{};throw 'GitHub-download duurde te lang.'}
+  $copy.GetAwaiter().GetResult()
+  if($p.ExitCode -ne 0){throw 'GitHub-bestand niet beschikbaar. Controleer aanmelding en repositoryrechten.'}
+ }finally{if($fs){$fs.Dispose()};$p.Dispose()}
+}
+function ReadPrivateCatalog($repo){
+ $tmp=Join-Path ([IO.Path]::GetTempPath()) ('LC-catalog-'+[guid]::NewGuid().ToString('N')+'.json')
+ try{
+  GetGitHubFile $repo 'launch-control-apps.json' '' $tmp
+  if((Get-Item -LiteralPath $tmp).Length -gt 262144){throw 'Catalogus te groot.'}
+  $catalog=Get-Content -LiteralPath $tmp -Raw -Encoding UTF8|ConvertFrom-Json
+  if($catalog.schema -ne 1 -or $null -eq $catalog.PSObject.Properties['apps']){throw 'Ongeldige appcatalogus (schema 1 vereist).'}
+  return $catalog
+ }finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}
+}
+function ConfigurePrivate{
+ try{
+  $repo=(InputText 'Priverepository met launch-control-apps.json (eigenaar/repository). Leeg = behouden.' (GetPrivateSource)).Trim()
+  if(!$repo){return}
+  if(!(ValidRepo $repo)){throw 'Vul eigenaar/repository in.'}
+  Feedback 'Prive-appcatalogus controleren...' 'busy'
+  $cat=ReadPrivateCatalog $repo
+  New-Item -ItemType Directory $local -Force|Out-Null
+  @{repository=$repo}|ConvertTo-Json|Set-Content "$privateConfig.tmp" -Encoding UTF8
+  Move-Item "$privateConfig.tmp" $privateConfig -Force
+  Feedback ("Catalogus gekoppeld: "+@($cat.apps).Count+" app(s).")
+ }catch{Feedback $_.Exception.Message 'error';Msg $_.Exception.Message}
+ RefreshPrivate
+}
+function ClearPrivate{
+ if([Windows.Forms.MessageBox]::Show('De lokale cataloguskoppeling verwijderen? Je GitHub-aanmelding blijft behouden.','Launch Control','YesNo') -eq 'Yes'){
+  Remove-Item -LiteralPath $privateConfig -Force -ErrorAction SilentlyContinue
+  Feedback 'Cataloguskoppeling verwijderd.';RefreshPrivate
+ }
+}
+function LocalPackagePath($root,$relative){
+ [void](SafeRepoPath $relative.Replace('\','/'))
+ $full=[IO.Path]::GetFullPath((Join-Path $root $relative))
+ $prefix=[IO.Path]::GetFullPath($root).TrimEnd('\')+'\'
+ if(!$full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Onveilig pakketpad.'}
+ return $full
+}
+function TryPrivateSetup($key){
+ $repo=GetPrivateSource;if(!$repo){return 'none'}
+ if($definitions[$key].Kind -notin @('application','extension')){return 'none'}
+ Feedback 'Prive-appcatalogus ophalen...' 'busy'
+ $cat=ReadPrivateCatalog $repo
+ $entries=@($cat.apps|Where-Object {$_.id -eq $key})
+ if($entries.Count -eq 0){return 'none'}
+ if($entries.Count -ne 1){throw 'Appcatalogus bevat meerdere versies voor dit onderdeel.'}
+ $a=$entries[0]
+ if(!(ValidRepo ([string]$a.repository)) -or $a.ref -notmatch '^[A-Fa-f0-9]{40}$' -or $a.sha256 -notmatch '^[A-Fa-f0-9]{64}$' -or $a.version -notmatch '^[A-Za-z0-9._-]{1,50}$'){throw 'Onvolledige pakketgegevens.'}
+ [void](SafeRepoPath ([string]$a.path))
+ $fileName=[IO.Path]::GetFileName([string]$a.path)
+ if([IO.Path]::GetExtension($fileName) -notin @('.zip','.exe','.msi')){throw 'Alleen ZIP-, EXE- en MSI-pakketten worden ondersteund.'}
+ if([Windows.Forms.MessageBox]::Show((@('Pakket ophalen uit prive-GitHub?',$definitions[$key].Name+' '+$a.version,$a.repository,$a.path) -join [Environment]::NewLine),'Launch Control','YesNo') -ne 'Yes'){return 'cancel'}
+ $package=Join-Path $local ('packages\'+$key+'\'+$a.version+'-'+[guid]::NewGuid().ToString('N'))
+ New-Item -ItemType Directory $package -Force|Out-Null
+ $file=Join-Path $package $fileName
+ Feedback ('Pakket downloaden: '+$a.version) 'busy'
+ GetGitHubFile $a.repository $a.path $a.ref $file
+ if((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $a.sha256){Remove-Item -LiteralPath $file -Force;throw 'SHA256-controle mislukt. Installatie afgebroken.'}
+ $root=$package;$installer=$file
+ if([IO.Path]::GetExtension($file) -eq '.zip'){
+  Feedback 'Pakket gecontroleerd; uitpakken...' 'busy'
+  ExtractLCZip (Get-Item -LiteralPath $file) $package
+  $root=Join-Path (Join-Path $package 'Uitgepakt') ([IO.Path]::GetFileNameWithoutExtension($fileName))
+  $installer=if($a.installer){LocalPackagePath $root ([string]$a.installer)}else{''}
+ }
+ if($definitions[$key].Kind -eq 'extension'){
+  if(!$a.entry){throw 'Extensiemap ontbreekt in catalogus.'}
+  $folder=LocalPackagePath $root ([string]$a.entry)
+  if(!(Test-Path -LiteralPath (Join-Path $folder 'manifest.json') -PathType Leaf)){throw 'Chrome-manifest ontbreekt.'}
+  $cfg[$key].target=$folder
+  Msg ('Pakket gecontroleerd en uitgepakt. Open chrome://extensions en kies ontwikkelaarsmodus, Uitgepakte extensie laden: '+$folder)
+  return 'done'
+ }
+ if($installer){
+  if(!(Test-Path -LiteralPath $installer -PathType Leaf)){throw 'Installer ontbreekt in pakket.'}
+  if([IO.Path]::GetExtension($installer) -notin @('.exe','.msi','.ps1','.cmd','.bat')){throw 'Onbekend installatietype.'}
+  if([Windows.Forms.MessageBox]::Show(('Download en SHA256-controle gereed. Installatieprogramma nu uitvoeren?'+[Environment]::NewLine+[IO.Path]::GetFileName($installer)),'Launch Control','YesNo') -ne 'Yes'){return 'cancel'}
+  Feedback 'Installatieprogramma actief...' 'busy'
+  switch([IO.Path]::GetExtension($installer).ToLowerInvariant()){
+   '.msi' {$proc=Start-Process msiexec.exe -ArgumentList ('/i "'+$installer+'"') -Wait -PassThru}
+   '.ps1' {$proc=Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy Bypass -File "'+$installer+'"') -WorkingDirectory (Split-Path $installer) -Wait -PassThru}
+   default {$proc=Start-Process -FilePath $installer -WorkingDirectory (Split-Path $installer) -Wait -PassThru}
+  }
+  if($proc.ExitCode -notin @(0,1641,3010)){throw "Installer exitcode $($proc.ExitCode)"}
+ }
+ $target=if($a.entry){LocalPackagePath $root ([string]$a.entry)}else{''}
+ if(!$target -or !(Test-Path -LiteralPath $target -PathType Leaf)){$target=PickFile 'Selecteer het startbestand van de geinstalleerde app' 'Programma (*.exe;*.cmd;*.bat;*.lnk;*.ps1)|*.exe;*.cmd;*.bat;*.lnk;*.ps1'}
+ if(!$target){Feedback 'Pakket opgehaald; startbestand nog niet gekoppeld.' 'busy';return 'cancel'}
+ $cfg[$key].target=$target
+ return 'done'
+}
+
 function SetupModule($key){
+ if(!(ValidateTarget $key)){
+  $fromPrivate=TryPrivateSetup $key
+  if($fromPrivate -eq 'done'){return (ValidateTarget $key)}
+  if($fromPrivate -eq 'cancel'){return $false}
+ }
  $m=$cfg[$key];$kind=$definitions[$key].Kind
  switch($kind){
  'extension' {
@@ -392,6 +552,7 @@ function ShowPage($id){
  foreach($k in $pages.Keys){$pages[$k].Visible=($k -eq $id);$nav[$k].BackColor=if($k -eq $id){$gold}else{[Drawing.ColorTranslator]::FromHtml('#59472D')};$nav[$k].ForeColor=if($k -eq $id){$bg}else{$white}}
  if($id -eq 'services'){RefreshBg}
  if($id -eq 'files'){RefreshFolders}
+ if($id -eq 'links'){RefreshPrivate}
 }
 function ChooseFolder($description){
  $d=New-Object Windows.Forms.FolderBrowserDialog;$d.Description=$description
@@ -551,6 +712,20 @@ function RefreshBg([switch]$Timer){
  }catch{$bgMode.Text='Status niet beschikbaar';$bgInfo.Text=$_.Exception.Message}
 }
 
+$privatePanel=New-Object Windows.Forms.Panel
+$privatePanel.SetBounds(5,278,765,105);$privatePanel.BackColor=$panel;$pages.links.Controls.Add($privatePanel)
+[void](Label $privatePanel 'Prive-GitHub | appcatalogus' 12 7 725 26 14)
+$privateState=Label $privatePanel '' 12 34 725 24 9
+[void](Button $privatePanel 'GitHub aanmelden' 12 65 175 30 {LoginPrivate})
+[void](Button $privatePanel 'Appbron instellen' 196 65 175 30 {ConfigurePrivate})
+[void](Button $privatePanel 'Status controleren' 380 65 175 30 {RefreshPrivate})
+[void](Button $privatePanel 'Bron ontkoppelen' 564 65 187 30 {ClearPrivate})
+function RefreshPrivate{
+ $repo=GetPrivateSource
+ $state=if(!(FindGh)){'GitHub CLI nog niet geinstalleerd'}elseif($VisualTest){'GitHub CLI beschikbaar'}elseif(GitHubConnected){'Aangemeld bij GitHub'}else{'Niet aangemeld'}
+ $privateState.Text=$state+' | '+$(if($repo){$repo}else{'Geen prive-appcatalogus gekoppeld'})
+}
+RefreshPrivate
 $cards=@{}
 function Refresh{
  foreach($key in $definitions.Keys){
@@ -623,7 +798,12 @@ foreach($key in $definitions.Keys){
 }
 Refresh
 ShowPage 'apps'
-if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();foreach($page in $pages.Keys){$nav[$page].PerformClick();[Windows.Forms.Application]::DoEvents();if($script:pageId -ne $page -or !$pages[$page].Visible -or $nav[$page].Parent -ne $header){throw "Menutest mislukt: $page"}};$nav['apps'].PerformClick();$refreshTop.PerformClick();
+if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();foreach($page in $pages.Keys){$nav[$page].PerformClick();[Windows.Forms.Application]::DoEvents();if($script:pageId -ne $page -or !$pages[$page].Visible -or $nav[$page].Parent -ne $header){throw "Menutest mislukt: $page"}};if(!(ValidRepo 'sample/private-apps') -or (ValidRepo '../apps')){throw 'Repo validatie mislukt'}
+if((SafeRepoPath 'dir/test file.zip') -ne 'dir/test%20file.zip'){throw 'Pad encoding mislukt'}
+$rejected=$false;try{[void](SafeRepoPath '../bad.zip')}catch{$rejected=$true}
+if(!$rejected){throw 'Padcontrole mislukt'}
+$nav['links'].PerformClick();if(!$privatePanel.Visible){throw 'Prive appbron niet zichtbaar'}
+$nav['apps'].PerformClick();$refreshTop.PerformClick();
 if($f.FormBorderStyle -ne 'None'){throw 'Eigen titelbalk ontbreekt'}
 foreach($b in @($chromeMin,$chromeMax,$chromeClose)){if(!$b.Visible -or $b.Right -gt $header.ClientSize.Width -or $b.Left -lt 0){throw 'Vensterknop niet zichtbaar'}}
 $chromeMax.PerformClick();[Windows.Forms.Application]::DoEvents()
