@@ -34,7 +34,7 @@ try{
   Copy-Item "$stage\App\LaunchControl.ps1" "$target\App" -Force
   $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Launch Control TEST.lnk'))
   $shortcut.TargetPath=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  $shortcut.Arguments='-NoProfile -STA -ExecutionPolicy RemoteSigned -File "'+$target+'\Start.ps1" -Channel test'
+  $shortcut.Arguments='-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+$target+'\Start.ps1" -Channel test'
   $shortcut.WorkingDirectory=$target;$shortcut.Save()
  }catch{
   if(Test-Path $backup){Copy-Item "$backup\*" $target -Recurse -Force};throw

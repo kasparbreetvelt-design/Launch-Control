@@ -3,7 +3,7 @@ $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $local=Join-Path $env:LOCALAPPDATA 'LaunchControl'
 $cfgFile=Join-Path $local 'modules.json'
-$version='2026.12.08.2'
+$version='2026.12.08.3'
 $definitions=[ordered]@{
  extension=@{Name='Chrome-extensie';Kind='extension'}
  application=@{Name='Windows-app';Kind='application'}

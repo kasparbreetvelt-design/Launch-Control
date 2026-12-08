@@ -1,5 +1,8 @@
 ﻿param([ValidateSet('stable','test')][string]$Channel='stable',[switch]$NoUpdate,[switch]$SelfTest)
 $ErrorActionPreference='Stop'
+$log=Join-Path $env:LOCALAPPDATA 'LaunchControl\startup.log'
+New-Item -ItemType Directory -Force (Split-Path $log)|Out-Null
+function LogStart($s){Add-Content -LiteralPath $log -Value ("$(Get-Date -Format s) $s")}
 $base='https://raw.githubusercontent.com/kasparbreetvelt-design/Launch-Control/main/'
 $local=Join-Path $env:LOCALAPPDATA 'LaunchControl'
 $releases=Join-Path $local 'releases'
@@ -11,6 +14,7 @@ $current=if($old){Join-Path $releases $old}else{''}
 $previous=$current
 if(!$previous -or !(Test-Path "$previous\LaunchControl.ps1")){$previous=Join-Path $PSScriptRoot 'App'}
 $env:LC_UPDATE_STATUS='Lokale versie'
+LogStart "Start $Channel"
 if(!$NoUpdate){
  $stage=$null
  try{
@@ -24,7 +28,7 @@ if(!$NoUpdate){
    Invoke-WebRequest -UseBasicParsing -Uri ($base+'versions/'+$manifest.version+'/LaunchControl.ps1') -OutFile $file -TimeoutSec 12
    if((Get-FileHash $file -Algorithm SHA256).Hash -ne $manifest.sha256){throw 'Hashcontrole mislukt'}
    Unblock-File -LiteralPath $file
-   $p=Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy RemoteSigned -File "'+$file+'" -SelfTest') -Wait -PassThru -WindowStyle Hidden
+   $p=Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy Bypass -File "'+$file+'" -SelfTest') -Wait -PassThru -WindowStyle Hidden
    if($p.ExitCode -ne 0){throw 'Zelftest mislukt'}
    $target=Join-Path $releases $manifest.version
    if(Test-Path $target){throw 'Versiemap bestaat al; geen overschrijving'}
@@ -40,10 +44,11 @@ if(!$current -or !(Test-Path "$current\LaunchControl.ps1")){
  $current=Join-Path $PSScriptRoot 'App'
 }
 if($SelfTest){& "$current\LaunchControl.ps1" -SelfTest;return}
-$p=Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy RemoteSigned -File "'+$current+'\LaunchControl.ps1"') -WindowStyle Hidden -Wait -PassThru
+$p=Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy Bypass -File "'+$current+'\LaunchControl.ps1"') -WindowStyle Hidden -Wait -PassThru
+LogStart "UI exitcode $($p.ExitCode)"
 if($p.ExitCode -ne 0 -and $previous -and $previous -ne $current -and (Test-Path "$previous\LaunchControl.ps1")){
  if($old){$old|Set-Content "$pointer.tmp" -Encoding ASCII;Move-Item "$pointer.tmp" $pointer -Force}else{Remove-Item $pointer -Force -ErrorAction SilentlyContinue}
  $env:LC_UPDATE_STATUS='Teruggevallen op vorige versie'
- Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy RemoteSigned -File "'+$previous+'\LaunchControl.ps1"') -WindowStyle Hidden
+ Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy Bypass -File "'+$previous+'\LaunchControl.ps1"') -WindowStyle Hidden
 }
-if($p.ExitCode -ne 0 -and $previous -eq $current){throw "Launch Control kon niet starten (exitcode $($p.ExitCode))."}
+if($p.ExitCode -ne 0 -and $previous -eq $current){Add-Type -AssemblyName System.Windows.Forms;[void][Windows.Forms.MessageBox]::Show("Launch Control kon niet starten (exitcode $($p.ExitCode)). Log: $log",'Launch Control');exit 1}
