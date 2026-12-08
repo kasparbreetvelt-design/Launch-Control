@@ -1,1 +1,5 @@
-# Launch-Control
+﻿# Launch Control – public test build 2026.12.08.2
+
+Clean Windows launcher prototype. Requires Windows PowerShell 5.1 and Windows Forms.
+Install.ps1 creates a separate test shortcut. Start.ps1 checks a fixed GitHub source on launch. Local configuration is stored in LocalAppData\LaunchControl and never published. All modules start disabled. Choose a trusted local installer or existing application/service/extension. Chrome extensions must be loaded manually in Chrome, and browser registration is not verified. GitHub and ChatGPT links are configured locally; no accounts or credentials are bundled. App exit and browser session are not force-terminated when disabled. This is not a full migration of the existing workplace version. Public code contains no workplace dashboard, printer drivers, internal documents, or personal account links.
+Update integrity: HTTPS, fixed repository, SHA-256, monotonic version, self-test and fallback; not a cryptographic signature. No stable release yet. Do not publish local config.

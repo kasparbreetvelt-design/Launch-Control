@@ -1,0 +1,44 @@
+﻿param([switch]$Offline,[switch]$VerifyOnly)
+$ErrorActionPreference='Stop'
+$repo='kasparbreetvelt-design/Launch-Control'
+$stage=Join-Path ([IO.Path]::GetTempPath()) ('LaunchControl-'+[guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory "$stage\App" -Force|Out-Null
+try{
+ if($Offline){
+  $manifest=Get-Content "$PSScriptRoot\bootstrap-test.json" -Raw|ConvertFrom-Json
+  foreach($name in @('Start.ps1','App/LaunchControl.ps1')){Copy-Item (Join-Path $PSScriptRoot $name) (Join-Path $stage $name)}
+ }else{
+  $headers=@{'User-Agent'='LaunchControl-Installer'}
+  $commit=(Invoke-RestMethod "https://api.github.com/repos/$repo/commits/main" -Headers $headers -TimeoutSec 15).sha
+  if($commit -notmatch '^[0-9a-f]{40}$'){throw 'GitHub commit ongeldig'}
+  $base="https://raw.githubusercontent.com/$repo/$commit/"
+  $manifest=Invoke-RestMethod ($base+'bootstrap-test.json') -TimeoutSec 15
+  foreach($name in @('Start.ps1','App/LaunchControl.ps1')){Invoke-WebRequest -UseBasicParsing -Uri ($base+$name) -OutFile (Join-Path $stage $name) -TimeoutSec 30}
+ }
+ if($manifest.version -notmatch '^\d{4}\.\d{2}\.\d{2}\.\d+$'){throw 'Versienummer ongeldig'}
+ foreach($name in @('Start.ps1','App/LaunchControl.ps1')){
+  $hash=$manifest.files.PSObject.Properties[$name].Value
+  if($hash -notmatch '^[A-Fa-f0-9]{64}$' -or (Get-FileHash (Join-Path $stage $name) -Algorithm SHA256).Hash -ne $hash){throw "Hashcontrole mislukt: $name"}
+  $tokens=$null;$errs=$null;[void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $stage $name),[ref]$tokens,[ref]$errs)
+  if($errs.Count){throw "Syntaxcontrole mislukt: $name"}
+ }
+ & "$stage\App\LaunchControl.ps1" -SelfTest
+ if($VerifyOnly){'VERIFIED '+$manifest.version;return}
+ $target=Join-Path $env:LOCALAPPDATA 'LaunchControl\Launcher'
+ $backup=Join-Path $env:LOCALAPPDATA ('LaunchControl\Backups\'+(Get-Date -Format yyyyMMdd-HHmmss)+'-'+[guid]::NewGuid().ToString('N').Substring(0,8))
+ if(Test-Path $target){New-Item -ItemType Directory (Split-Path $backup) -Force|Out-Null;Copy-Item $target $backup -Recurse -Force}
+ try{
+  New-Item -ItemType Directory "$target\App" -Force|Out-Null
+  Copy-Item "$stage\Start.ps1" $target -Force
+  Copy-Item "$stage\App\LaunchControl.ps1" "$target\App" -Force
+  $shortcut=(New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Launch Control TEST.lnk'))
+  $shortcut.TargetPath=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+  $shortcut.Arguments='-NoProfile -STA -WindowStyle Hidden -File "'+$target+'\Start.ps1" -Channel test'
+  $shortcut.WorkingDirectory=$target;$shortcut.Save()
+ }catch{
+  if(Test-Path $backup){Copy-Item "$backup\*" $target -Recurse -Force};throw
+ }
+ 'Launch Control TEST geïnstalleerd. Bestaande lokale configuratie blijft behouden.'
+ Start-Process $shortcut.TargetPath -ArgumentList $shortcut.Arguments
+}catch{Write-Host ('Installatie afgebroken: '+$_.Exception.Message) -ForegroundColor Red;throw}
+finally{if(Test-Path $stage){Remove-Item $stage -Recurse -Force}}
