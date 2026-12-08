@@ -116,7 +116,7 @@ public static class LCIdle {
 }
 
 $cfgFile=Join-Path $local 'modules.json'
-$version='2026.12.08.7'
+$version='2026.12.08.8'
 $definitions=[ordered]@{
  extension=@{Name='Chrome-extensie';Kind='extension'}
  application=@{Name='Windows-app';Kind='application'}
@@ -241,7 +241,38 @@ function DisableModule($key){
  if($definitions[$key].Kind -eq 'service'){Stop-Service -Name $cfg[$key].target}
  # External app and browser sessions are not force-terminated.
 }
-$f=New-Object Windows.Forms.Form
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+using System.Runtime.InteropServices;
+public class LCWindow : Form {
+ public LCWindow(){FormBorderStyle=FormBorderStyle.None;}
+ public void MaxArea(){MaximizedBounds=Screen.FromControl(this).WorkingArea;}
+ protected override void OnSizeChanged(EventArgs e){
+  base.OnSizeChanged(e);
+  Region previous=Region;
+  if(WindowState!=FormWindowState.Normal || Width<20 || Height<20){Region=null;}
+  else{using(GraphicsPath p=new GraphicsPath()){int w=Width,h=Height,d=18;p.AddArc(0,0,d,d,180,90);p.AddArc(w-d,0,d,d,270,90);p.AddArc(w-d,h-d,d,d,0,90);p.AddArc(0,h-d,d,d,90,90);p.CloseFigure();Region=new Region(p);}}
+  if(previous!=null)previous.Dispose();
+ }
+ protected override void WndProc(ref Message m){
+  if(m.Msg==0x84 && WindowState==FormWindowState.Normal){
+   base.WndProc(ref m);
+   if(m.Result.ToInt32()==1){
+    long v=m.LParam.ToInt64();Point p=PointToClient(new Point((short)(v&0xffff),(short)((v>>16)&0xffff)));
+    bool l=p.X<6,r=p.X>=ClientSize.Width-6,t=p.Y<6,b=p.Y>=ClientSize.Height-6;
+    m.Result=(IntPtr)(l?(t?13:b?16:10):r?(t?14:b?17:11):t?12:b?15:1);
+   }return;
+  }base.WndProc(ref m);
+ }
+ [DllImport("user32.dll")] static extern bool ReleaseCapture();
+ [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h,int m,IntPtr w,IntPtr l);
+ public void Drag(){if(WindowState==FormWindowState.Normal){ReleaseCapture();SendMessage(Handle,0xA1,(IntPtr)2,IntPtr.Zero);}}
+}
+'@
+$f=New-Object LCWindow
 $f.Text='Launch Control | '+$version+' TEST';$f.Size=New-Object Drawing.Size(860,665)
 $lcIconBase64='AAABAAEAQEAAAAEAIAD6AQAAFgAAAIlQTkcNChoKAAAADUlIRFIAAABAAAAAQAgGAAAAqmlx3gAAAAFzUkdCAK7OHOkAAAAEZ0FNQQAAsY8L/GEFAAAACXBIWXMAAA7DAAAOwwHHb6hkAAABj0lEQVR4Xu2WMW7CQBREcwZXKSMqKg4ALRUFLZE4BB3XQJyCKhIX4AYchFssEECJ2T/fNna0zuwUr5p1pPdYiN/eiyLkzHeAr49hdiiAAigADvAYmUCOCuCNTCBHBfBGJpCjAngjE8hRAbyRCeSoAN7IBHJUAG9kAjkqgDcygRwVwBuZQI4K4I1MIMcOA4zC/rAIp8PnnWlYmecqmIzDsfR3yuyXxjM1QI79CVAh/uC4HtjPV4Ac+xFgOf31nA9fAFN+HraT+OxsPWcLMAjb3dO134yMc+1BjmkDRJ9+w9+NBiDHpAFWm/Kn/+r1rgNyTBjg+bz9ve8K5NijAH93/a8gRwXwxma0DZDdVyD+F/jqa24dkGPCAPF/gdNuHGbGuS5AjkkDmO//Wb0IXYhugfPs9ew/ehXGlCWM12EHwgA37JsQQxvgRsVtaPH7gBw7DNBvkKMCeCMTyFEBvJEJ5KgA3sgEclQAb2QCOSqANzKBHBXAG5lAjgrgjUwgRwWwxhxQAAVQgJ8AOZN5gCKcAbSCsdzvs0BaAAAAAElFTkSuQmCC'
 $iconStream=New-Object IO.MemoryStream(,[Convert]::FromBase64String($lcIconBase64))
@@ -276,6 +307,39 @@ $refreshTop=Button $header 'Vernieuwen' ($header.ClientSize.Width-158) 29 136 34
  }catch{Feedback $_.Exception.Message 'error'}
 }
 $refreshTop.Anchor='Top,Right'
+$refreshTop.Top=49
+function ToggleMax{
+ if($f.WindowState -eq 'Maximized'){$f.WindowState='Normal'}
+ else{$f.MaxArea();$f.WindowState='Maximized'}
+}
+$chromeMin=Button $header ([string][char]0x2212) 0 5 35 32 {$f.Hide()}
+$chromeMax=Button $header ([string][char]0x25A1) 0 5 35 32 {ToggleMax}
+$chromeClose=Button $header ([string][char]0x2715) 0 5 35 32 {$f.Hide()}
+$chromeMin.AccessibleName='Minimaliseren naar systeemvak'
+$chromeMax.AccessibleName='Maximaliseren of herstellen'
+$chromeClose.AccessibleName='Sluiten naar systeemvak'
+foreach($b in @($chromeMin,$chromeMax,$chromeClose)){
+ $b.Anchor='Top,Right';$b.BackColor=$header.BackColor;$b.ForeColor=$white
+ $b.Font=New-Object Drawing.Font('Segoe UI',12)
+ $b.FlatAppearance.MouseOverBackColor=[Drawing.ColorTranslator]::FromHtml('#59472D')
+ $b.Cursor=[Windows.Forms.Cursors]::Hand
+}
+$chromeClose.FlatAppearance.MouseOverBackColor=$red
+function LayoutChrome{
+ $w=$header.ClientSize.Width
+ $chromeMin.SetBounds(($w-120),5,35,32)
+ $chromeMax.SetBounds(($w-82),5,35,32)
+ $chromeClose.SetBounds(($w-44),5,35,32)
+ $refreshTop.SetBounds(($w-158),49,136,34)
+ $chromeMax.Text=if($f.WindowState -eq 'Maximized'){[string][char]0x2750}else{[string][char]0x25A1}
+}
+$header.Add_Resize({LayoutChrome})
+$f.Add_SizeChanged({LayoutChrome})
+$drag={param($sender,$event)if($event.Button -eq 'Left'){$f.Drag()}}
+$header.Add_MouseDown($drag)
+$header.Add_DoubleClick({ToggleMax})
+foreach($l in $header.Controls){if($l -is [Windows.Forms.Label]){$l.Add_MouseDown($drag);$l.Add_DoubleClick({ToggleMax})}}
+LayoutChrome
 $feedback=Label $f 'Gereed - kies een onderdeel.' 23 540 790 48 10
 $feedback.ForeColor=$white;$feedback.Anchor='Bottom,Left,Right'
 function Feedback($message,$kind='ready'){
@@ -559,7 +623,17 @@ foreach($key in $definitions.Keys){
 }
 Refresh
 ShowPage 'apps'
-if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();foreach($page in $pages.Keys){$nav[$page].PerformClick();[Windows.Forms.Application]::DoEvents();if($script:pageId -ne $page -or !$pages[$page].Visible -or $nav[$page].Parent -ne $header){throw "Menutest mislukt: $page"}};$nav['apps'].PerformClick();$refreshTop.PerformClick();$f.Close();$f.Dispose();Write-Output "UI_TEST_OK";return}
+if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();foreach($page in $pages.Keys){$nav[$page].PerformClick();[Windows.Forms.Application]::DoEvents();if($script:pageId -ne $page -or !$pages[$page].Visible -or $nav[$page].Parent -ne $header){throw "Menutest mislukt: $page"}};$nav['apps'].PerformClick();$refreshTop.PerformClick();
+if($f.FormBorderStyle -ne 'None'){throw 'Eigen titelbalk ontbreekt'}
+foreach($b in @($chromeMin,$chromeMax,$chromeClose)){if(!$b.Visible -or $b.Right -gt $header.ClientSize.Width -or $b.Left -lt 0){throw 'Vensterknop niet zichtbaar'}}
+$chromeMax.PerformClick();[Windows.Forms.Application]::DoEvents()
+if($f.WindowState -ne 'Maximized'){throw 'Maximaliseren mislukt'}
+$chromeMax.PerformClick();[Windows.Forms.Application]::DoEvents()
+if($f.WindowState -ne 'Normal'){throw 'Herstellen mislukt'}
+$chromeMin.PerformClick();if($f.Visible){throw 'Minimaliseren mislukt'}
+$f.Show();[Windows.Forms.Application]::DoEvents()
+$chromeClose.PerformClick();if($f.Visible){throw 'Sluiten naar systeemvak mislukt'}
+$f.Close();$f.Dispose();Write-Output "UI_TEST_OK";return}
 $uiMutex=New-Object Threading.Mutex($false,'Local\LaunchControl-Public-UI')
 $uiLock=$false
 try{$uiLock=$uiMutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$uiLock=$true}
@@ -573,7 +647,7 @@ $tray=New-Object Windows.Forms.NotifyIcon
 $tray.Icon=$lcIcon;$tray.Text='Launch Control TEST'
 $menu=New-Object Windows.Forms.ContextMenuStrip
 function ShowLC{
- $f.Show();$f.WindowState='Normal';$f.TopMost=$true;$f.Activate();$f.TopMost=$false
+ $f.Show();if($f.WindowState -eq 'Minimized'){$f.WindowState='Normal'};$f.TopMost=$true;$f.Activate();$f.TopMost=$false
 }
 [void]$menu.Items.Add('Launch Control openen',$null,{ShowLC})
 [void]$menu.Items.Add('Afsluiten',$null,{$script:quit=$true;$f.Close()})
