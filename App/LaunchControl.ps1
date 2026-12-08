@@ -1,9 +1,122 @@
-﻿param([switch]$SelfTest,[switch]$VisualTest)
+﻿param([switch]$SelfTest,[switch]$VisualTest,[switch]$Worker,[switch]$ZipTest)
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName System.Windows.Forms,System.Drawing
 $local=Join-Path $env:LOCALAPPDATA 'LaunchControl'
+
+$script:appPath=$PSCommandPath
+$bgFile=Join-Path $local 'background.json'
+$bgStatusFile=Join-Path $local 'background-status.json'
+$bgLogFile=Join-Path $local 'background.log'
+function ReadBg{
+ $v=@{zipEnabled=$false;capsEnabled=$false;watchFolder='';legacyFolder='';autoStart=$false}
+ if(Test-Path $bgFile){$o=Get-Content $bgFile -Raw|ConvertFrom-Json;foreach($p in $o.PSObject.Properties){if($v.ContainsKey($p.Name)){$v[$p.Name]=$p.Value}}}
+ return $v
+}
+function SaveBg($v){
+ New-Item -ItemType Directory $local -Force|Out-Null
+ $v|ConvertTo-Json|Set-Content "$bgFile.tmp" -Encoding UTF8
+ Move-Item "$bgFile.tmp" $bgFile -Force
+}
+function BgLog($s){Add-Content -LiteralPath $bgLogFile -Value ("$(Get-Date -Format s) $s") -Encoding UTF8}
+function ReadBgStatus($path){try{Get-Content $path -Raw|ConvertFrom-Json}catch{return $null}}
+function BgAlive($st){try{return ($null -ne $st -and ((Get-Date)-[datetime]$st.heartbeat).TotalSeconds -lt 20 -and $null -ne (Get-Process -Id $st.pid -ErrorAction SilentlyContinue))}catch{return $false}}
+function LegacyRunning{
+ try{return [bool](@(Get-CimInstance Win32_Process -Filter "name='powershell.exe' OR name='pwsh.exe'"|Where-Object {$_.CommandLine -match '(?i)Multitool\.ps1' -and $_.CommandLine -match '(?i)\s-Background(?:\s|$)'}).Count)}catch{return $true}
+}
+function ExtractLCZip($zip,$watch){
+ Add-Type -AssemblyName System.IO.Compression.FileSystem
+ $out=Join-Path $watch 'Uitgepakt';$archive=Join-Path $watch 'ZIP-archief'
+ foreach($dir in @($watch,$out,$archive)){
+  if(Test-Path -LiteralPath $dir){if((Get-Item -LiteralPath $dir).Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Map is een koppeling; verwerking geweigerd.'}}
+ }
+ New-Item -ItemType Directory $out,$archive -Force|Out-Null
+ $dest=Join-Path $out $zip.BaseName;$arch=Join-Path $archive $zip.Name
+ if((Test-Path -LiteralPath $dest) -or (Test-Path -LiteralPath $arch)){throw 'Doel of archief bestaat al; origineel niet gewijzigd.'}
+ $stage=Join-Path $out ('.lc-stage-'+[guid]::NewGuid().ToString('N'))
+ New-Item -ItemType Directory $stage|Out-Null
+ try{
+  $z=[IO.Compression.ZipFile]::OpenRead($zip.FullName)
+  try{
+   if($z.Entries.Count -gt 3000){throw 'ZIP bevat te veel bestanden (max. 3000).'}
+   $total=0L;$prefix=[IO.Path]::GetFullPath($stage)+[IO.Path]::DirectorySeparatorChar
+   foreach($entry in $z.Entries){
+    $total+=$entry.Length
+    if($total -gt 536870912){throw 'ZIP is te groot na uitpakken (max. 512 MB).'}
+    $path=[IO.Path]::GetFullPath((Join-Path $stage $entry.FullName))
+    if(!$path.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or $entry.FullName.Contains(':')){throw 'Onveilig ZIP-pad.'}
+   }
+  }finally{$z.Dispose()}
+  [IO.Compression.ZipFile]::ExtractToDirectory($zip.FullName,$stage)
+  Move-Item -LiteralPath $stage -Destination $dest
+  Move-Item -LiteralPath $zip.FullName -Destination $arch
+ }finally{if(Test-Path -LiteralPath $stage){Remove-Item -LiteralPath $stage -Recurse -Force}}
+}
+if($ZipTest){
+ $dir=Join-Path ([IO.Path]::GetTempPath()) ('LC-ZipTest-'+[guid]::NewGuid().ToString('N'))
+ New-Item -ItemType Directory "$dir\src","$dir\watch"|Out-Null
+ try{
+  'test'|Set-Content "$dir\src\voorbeeld.txt"
+  Compress-Archive "$dir\src\*" "$dir\watch\voorbeeld.zip"
+  ExtractLCZip (Get-Item "$dir\watch\voorbeeld.zip") "$dir\watch"
+  if(!(Test-Path "$dir\watch\Uitgepakt\voorbeeld\voorbeeld.txt") -or !(Test-Path "$dir\watch\ZIP-archief\voorbeeld.zip")){throw 'ZIP test mislukt'}
+  'ZIP_TEST_OK'
+ }finally{Remove-Item $dir -Recurse -Force}
+ return
+}
+if($Worker){
+ $mutex=New-Object Threading.Mutex($false,'Local\LaunchControl-Public-Worker')
+ $locked=$false
+ try{
+  try{$locked=$mutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$locked=$true}
+  if(!$locked){return}
+  New-Item -ItemType Directory $local -Force|Out-Null
+  Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class LCIdle {
+ [StructLayout(LayoutKind.Sequential)] public struct Info { public uint cbSize; public uint dwTime; }
+ [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref Info i);
+ [DllImport("user32.dll")] static extern short GetKeyState(int k);
+ [DllImport("user32.dll")] static extern void keybd_event(byte k,byte s,uint f,UIntPtr e);
+ public static void Check(int seconds) { Info i=new Info(); i.cbSize=(uint)Marshal.SizeOf(typeof(Info)); if(GetLastInputInfo(ref i) && unchecked((uint)Environment.TickCount-i.dwTime)/1000.0>=seconds && (GetKeyState(20)&1)!=0){keybd_event(20,0,0,UIntPtr.Zero);keybd_event(20,0,2,UIntPtr.Zero);} }
+}
+'@
+  $st=@{pid=$PID;heartbeat='';lastZipCheck='';lastZipArchived='';lastZipName='';lastZipAction='Nog geen ZIP verwerkt';lastError='';pending=0}
+  $failed=@{};$next=[datetime]::MinValue
+  BgLog 'Achtergrondproces gestart.'
+  while($true){
+   $v=ReadBg
+   if($v.legacyFolder -or (!$v.zipEnabled -and !$v.capsEnabled)){break}
+   try{
+    if($v.capsEnabled){[LCIdle]::Check(10)}
+    if($v.zipEnabled -and (Get-Date) -ge $next){
+     $next=(Get-Date).AddSeconds(10);$st.lastZipCheck=(Get-Date).ToString('s')
+     $items=@(Get-ChildItem -LiteralPath $v.watchFolder -Filter '*.zip' -File -ErrorAction Stop);$st.pending=$items.Count
+     foreach($zip in $items){
+      if($zip.Attributes -band [IO.FileAttributes]::ReparsePoint){continue}
+      if(((Get-Date)-$zip.LastWriteTime).TotalSeconds -lt 20){continue}
+      $key=$zip.FullName+'|'+$zip.Length+'|'+$zip.LastWriteTimeUtc.Ticks
+      if($failed.ContainsKey($key)){continue}
+      try{
+       $probe=[IO.File]::Open($zip.FullName,'Open','Read','None');$probe.Dispose()
+       ExtractLCZip $zip $v.watchFolder
+       $st.pending=[Math]::Max(0,$st.pending-1);$st.lastZipArchived=(Get-Date).ToString('s');$st.lastZipName=$zip.Name;$st.lastZipAction='Uitgepakt en gearchiveerd: '+$zip.Name;$st.lastError='';BgLog $st.lastZipAction
+      }catch{$st.lastError=$_.Exception.Message;$failed[$key]=$true;BgLog ('ZIP-fout: '+$st.lastError)}
+      break
+     }
+    }
+   }catch{$st.lastError=$_.Exception.Message;BgLog $st.lastError}
+   $st.heartbeat=(Get-Date).ToString('o')
+   $st|ConvertTo-Json|Set-Content "$bgStatusFile.tmp" -Encoding UTF8
+   Move-Item "$bgStatusFile.tmp" $bgStatusFile -Force
+   Start-Sleep -Seconds 2
+  }
+ }finally{if($locked){$mutex.ReleaseMutex()};$mutex.Dispose()}
+ return
+}
+
 $cfgFile=Join-Path $local 'modules.json'
-$version='2026.12.08.5'
+$version='2026.12.08.6'
 $definitions=[ordered]@{
  extension=@{Name='Chrome-extensie';Kind='extension'}
  application=@{Name='Windows-app';Kind='application'}
@@ -11,6 +124,11 @@ $definitions=[ordered]@{
  commander=@{Name='Desktop Commander';Kind='application'}
  github=@{Name='GitHub';Kind='link'}
  chatgpt=@{Name='ChatGPT';Kind='link'}
+ photo=@{Name='Foto verkleiner';Kind='application'}
+ sticker=@{Name='Stickerprinter';Kind='application'}
+ trechter=@{Name='GitHub Sync / Trechter';Kind='application'}
+ balie=@{Name='Baliedisplay';Kind='link'}
+ autologin=@{Name='Portalen AutoLogin';Kind='extension'}
 }
 $cfg=@{}
 foreach($key in $definitions.Keys){$cfg[$key]=@{enabled=$false;target='';installer=''}}
@@ -30,10 +148,10 @@ function ValidateTarget($key){
  'extension' {return (Test-Path (Join-Path $m.target 'manifest.json') -PathType Leaf)}
  'application' {return (Test-Path -LiteralPath $m.target -PathType Leaf)}
  'service' {return ($null -ne (Get-Service -Name $m.target -ErrorAction SilentlyContinue))}
- 'link' {try{$uri=[uri]$m.target;return ($uri.IsAbsoluteUri -and $uri.Scheme -eq 'https' -and !$uri.UserInfo)}catch{return $false}}
+ 'link' {try{$uri=[uri]$m.target;return ($uri.IsAbsoluteUri -and ($uri.Scheme -eq 'https' -or ($key -eq 'balie' -and $uri.Scheme -eq 'http')) -and !$uri.UserInfo)}catch{return $false}}
  }
 }
-if($SelfTest){if($definitions.Count -ne 6){exit 1};'SELFTEST_OK '+$version;exit 0}
+if($SelfTest){if($definitions.Count -ne 11){exit 1};'SELFTEST_OK '+$version;exit 0}
 [Windows.Forms.Application]::EnableVisualStyles()
 $bg=[Drawing.ColorTranslator]::FromHtml('#151313')
 $gold=[Drawing.ColorTranslator]::FromHtml('#E8BD58')
@@ -71,7 +189,7 @@ function SetupModule($key){
    if([IO.Path]::GetExtension($installer) -eq '.msi'){$p=Start-Process msiexec.exe -ArgumentList ('/i "'+$installer+'"') -Wait -PassThru}else{$p=Start-Process $installer -Wait -PassThru}
    if($p.ExitCode -notin @(0,1641,3010)){Msg ('Installer exitcode '+$p.ExitCode);return $false}
   }
-  $m.target=PickFile 'Selecteer het startbestand van de app' 'Programma (*.exe;*.cmd;*.bat;*.lnk)|*.exe;*.cmd;*.bat;*.lnk'
+  $m.target=PickFile 'Selecteer het startbestand van de app' 'Programma (*.exe;*.cmd;*.bat;*.lnk;*.ps1)|*.exe;*.cmd;*.bat;*.lnk;*.ps1'
  }
  'service' {
   $choice=[Windows.Forms.MessageBox]::Show('Eerst een lokaal installatieprogramma uitvoeren? Nee: kies een bestaande Windows-service.','Launch Control','YesNoCancel')
@@ -84,7 +202,10 @@ function SetupModule($key){
   }
   $m.target=InputText 'Vul de exacte Windows-servicenaam in (services.msc).' $m.target
  }
- 'link' {$m.target=InputText 'Vul je eigen HTTPS-koppeling in. Geen tokens of wachtwoorden.' $m.target}
+  'link' {
+  $prompt=if($key -eq 'balie'){'Vul de eigen lokale balie-URL in (HTTP of HTTPS). Geen wachtwoorden.'}else{'Vul je eigen HTTPS-koppeling in. Geen tokens of wachtwoorden.'}
+  $m.target=InputText $prompt $m.target
+ }
  }
  if(!(ValidateTarget $key)){Msg 'Onderdeel niet gevonden of ongeldig. Schuif blijft uit.';return $false}
  return $true
@@ -107,7 +228,11 @@ function StartModule($key){
  $m=$cfg[$key]
  switch($definitions[$key].Kind){
  'service' {Start-Service -Name $m.target}
- 'application' {$script:owned[$key]=Start-Process -FilePath $m.target -PassThru}
+  'application' {
+  if([IO.Path]::GetExtension($m.target) -eq '.ps1'){
+   $script:owned[$key]=Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy Bypass -File "'+$m.target+'"') -PassThru
+  }else{$script:owned[$key]=Start-Process -FilePath $m.target -PassThru}
+ }
  'extension' {Msg 'Beheer deze extensie in chrome://extensions/'}
  'link' {Start-Process $m.target}
  }
@@ -117,12 +242,12 @@ function DisableModule($key){
  # External app and browser sessions are not force-terminated.
 }
 $f=New-Object Windows.Forms.Form
-$f.Text='Launch Control | '+$version+' TEST';$f.Size=New-Object Drawing.Size(840,635)
+$f.Text='Launch Control | '+$version+' TEST';$f.Size=New-Object Drawing.Size(860,665)
 $lcIconBase64='AAABAAEAQEAAAAEAIAD6AQAAFgAAAIlQTkcNChoKAAAADUlIRFIAAABAAAAAQAgGAAAAqmlx3gAAAAFzUkdCAK7OHOkAAAAEZ0FNQQAAsY8L/GEFAAAACXBIWXMAAA7DAAAOwwHHb6hkAAABj0lEQVR4Xu2WMW7CQBREcwZXKSMqKg4ALRUFLZE4BB3XQJyCKhIX4AYchFssEECJ2T/fNna0zuwUr5p1pPdYiN/eiyLkzHeAr49hdiiAAigADvAYmUCOCuCNTCBHBfBGJpCjAngjE8hRAbyRCeSoAN7IBHJUAG9kAjkqgDcygRwVwBuZQI4K4I1MIMcOA4zC/rAIp8PnnWlYmecqmIzDsfR3yuyXxjM1QI79CVAh/uC4HtjPV4Ac+xFgOf31nA9fAFN+HraT+OxsPWcLMAjb3dO134yMc+1BjmkDRJ9+w9+NBiDHpAFWm/Kn/+r1rgNyTBjg+bz9ve8K5NijAH93/a8gRwXwxma0DZDdVyD+F/jqa24dkGPCAPF/gdNuHGbGuS5AjkkDmO//Wb0IXYhugfPs9ew/ehXGlCWM12EHwgA37JsQQxvgRsVtaPH7gBw7DNBvkKMCeCMTyFEBvJEJ5KgA3sgEclQAb2QCOSqANzKBHBXAG5lAjgrgjUwgRwWwxhxQAAVQgJ8AOZN5gCKcAbSCsdzvs0BaAAAAAElFTkSuQmCC'
 $iconStream=New-Object IO.MemoryStream(,[Convert]::FromBase64String($lcIconBase64))
 $lcIcon=New-Object Drawing.Icon($iconStream)
 $f.Icon=$lcIcon;$f.ShowIcon=$true;$f.ShowInTaskbar=$true
-$f.StartPosition='CenterScreen';$f.BackColor=$bg;$f.ForeColor=$white
+$f.MinimumSize=New-Object Drawing.Size(860,665);$f.StartPosition='CenterScreen';$f.BackColor=$bg;$f.ForeColor=$white
 $f.Font=New-Object Drawing.Font('Segoe UI',10)
 function Label($parent,$text,$x,$y,$w,$h,$size=10){
  $l=New-Object Windows.Forms.Label;$l.Text=$text;$l.SetBounds($x,$y,$w,$h)
@@ -130,37 +255,237 @@ function Label($parent,$text,$x,$y,$w,$h,$size=10){
 }
 function Button($parent,$text,$x,$y,$w,$h,$action){
  $b=New-Object Windows.Forms.Button;$b.Text=$text;$b.SetBounds($x,$y,$w,$h)
- $b.FlatStyle='Flat';$b.BackColor=$red;$b.ForeColor=$white;$b.Add_Click($action);$parent.Controls.Add($b);return $b
+ $b.FlatStyle='Flat';$b.FlatAppearance.BorderSize=0;$b.UseVisualStyleBackColor=$false;$b.BackColor=$red;$b.ForeColor=$white;$b.Add_Click($action);$parent.Controls.Add($b);return $b
 }
 [void](Label $f 'Launch Control' 20 12 600 42 23)
 [void](Label $f ('V'+$version+' TEST | Lokale configuratie') 23 54 760 25)
 $updateInfo='Updatecontrole: '+$env:LC_UPDATE_STATUS
 [void](Label $f $updateInfo 23 79 760 24 9)
-$feedback=Label $f 'Gereed - kies een onderdeel.' 23 532 765 48 10
-$feedback.ForeColor=$white
+$feedback=Label $f 'Gereed - kies een onderdeel.' 23 540 790 48 10
+$feedback.ForeColor=$white;$feedback.Anchor='Bottom,Left,Right'
 function Feedback($message,$kind='ready'){
  $feedback.Text=(Get-Date -Format 'HH:mm:ss')+' | '+$message
  $feedback.ForeColor=switch($kind){'error'{[Drawing.ColorTranslator]::FromHtml('#FF967D')};'busy'{$gold};default{[Drawing.ColorTranslator]::FromHtml('#83D6A4')}}
  $feedback.Refresh()
 }
+
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Windows.Forms;
+public class LCSwitch : CheckBox {
+ public LCSwitch(){AutoCheck=false;AutoSize=false;Cursor=Cursors.Hand;SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer,true);}
+ protected override void OnPaint(PaintEventArgs e){
+  e.Graphics.Clear(Parent.BackColor);e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;
+  int y=(Height-22)/2;Color track=Checked?Color.FromArgb(232,189,88):Color.FromArgb(94,71,63);
+  using(var b=new SolidBrush(track)){e.Graphics.FillEllipse(b,1,y,22,22);e.Graphics.FillRectangle(b,12,y,20,22);e.Graphics.FillEllipse(b,21,y,22,22);}
+  using(var b=new SolidBrush(Checked?Color.FromArgb(24,18,18):Color.FromArgb(232,189,88))){e.Graphics.FillEllipse(b,Checked?23:3,y+3,16,16);}
+  TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(50,0,Math.Max(1,Width-50),Height),ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.Left);
+  if(Focused)ControlPaint.DrawFocusRectangle(e.Graphics,ClientRectangle);
+ }
+}
+'@
+function SwitchButton($parent,$text,$x,$y,$w,$h,$action){
+ $b=New-Object LCSwitch;$b.Text=$text;$b.SetBounds($x,$y,$w,$h);$b.ForeColor=$white;$b.BackColor=$panel;$b.Add_Click($action);$parent.Controls.Add($b);return $b
+}
+$pages=[ordered]@{}
+$nav=@{}
+$iNav=0
+foreach($id in @('apps','services','links','files')){
+ $page=New-Object Windows.Forms.Panel
+ $page.SetBounds(20,141,795,383);$page.Anchor='Top,Bottom,Left,Right';$page.AutoScroll=$true;$page.BackColor=$bg;$page.Visible=$false
+ $f.Controls.Add($page);$pages[$id]=$page
+ $name=switch($id){'apps'{'Programmas'};'services'{'Achtergrondservices'};'links'{'Koppelingen'};'files'{'Werkplaatsbestanden'}}
+ $btn=Button $f $name (20+195*$iNav) 105 185 30 {param($sender,$event)ShowPage ([string]$sender.Tag)}
+ $btn.Tag=$id;$nav[$id]=$btn;$iNav++
+}
+$script:pageId='apps'
+function ShowPage($id){
+ $script:pageId=$id
+ foreach($k in $pages.Keys){$pages[$k].Visible=($k -eq $id);$nav[$k].BackColor=if($k -eq $id){$gold}else{$panel};$nav[$k].ForeColor=if($k -eq $id){$bg}else{$white}}
+ if($id -eq 'services'){RefreshBg}
+ if($id -eq 'files'){RefreshFolders}
+}
+function ChooseFolder($description){
+ $d=New-Object Windows.Forms.FolderBrowserDialog;$d.Description=$description
+ try{if($d.ShowDialog() -eq 'OK'){return $d.SelectedPath}}finally{$d.Dispose()}
+ return ''
+}
+$folderFile=Join-Path $local 'folders.json'
+$folders=[ordered]@{work='';install='';logs='';archive=''}
+if(Test-Path $folderFile){try{$o=Get-Content $folderFile -Raw|ConvertFrom-Json;foreach($p in $o.PSObject.Properties){if($folders.Contains($p.Name)){$folders[$p.Name]=$p.Value}}}catch{}}
+function SaveFolders{
+ New-Item -ItemType Directory $local -Force|Out-Null
+ $folders|ConvertTo-Json|Set-Content "$folderFile.tmp" -Encoding UTF8
+ Move-Item "$folderFile.tmp" $folderFile -Force
+}
+$folderLabels=@{}
+$names=[ordered]@{work='Werkplaatsbestanden';install='Installatiebestanden';logs='Logboeken en herstel';archive='Archief'}
+[void](Label $pages.files 'Kies de mappen van deze pc. Er worden geen bestanden gekopieerd.' 12 4 745 30 10)
+$idx=0
+foreach($key in $names.Keys){
+ $y=40+82*$idx
+ [void](Label $pages.files $names[$key] 12 $y 400 26 13)
+ $folderLabels[$key]=Label $pages.files '' 12 ($y+28) 490 40 9
+ $pick=Button $pages.files 'Map kiezen' 510 ($y+20) 112 32 {param($sender,$event)$k=[string]$sender.Tag;$path=ChooseFolder $names[$k];if($path){$folders[$k]=$path;SaveFolders;RefreshFolders;Feedback 'Map opgeslagen.'}}
+ $pick.Tag=$key
+ $openFolder=Button $pages.files 'Openen' 630 ($y+20) 112 32 {param($sender,$event)$path=$folders[[string]$sender.Tag];if($path -and (Test-Path -LiteralPath $path -PathType Container)){Start-Process explorer.exe -ArgumentList ('"'+$path+'"')}else{Msg 'Kies eerst een beschikbare map.'}}
+ $openFolder.Tag=$key;$idx++
+}
+function RefreshFolders{foreach($key in $folders.Keys){$folderLabels[$key].Text=if($folders[$key]){$folders[$key]}else{'Nog niet ingesteld'}}}
+$sp=$pages.services
+$bgMode=Label $sp 'Achtergrondservices' 12 4 740 30 14
+$zipSw=SwitchButton $sp 'ZIP uitpakken' 12 42 345 32 {ToggleBg 'zipEnabled'}
+$capsSw=SwitchButton $sp 'Caps Lock-helper' 380 42 350 32 {ToggleBg 'capsEnabled'}
+$bgInfo=Label $sp '' 12 80 742 125 10
+$bgInfo.ForeColor=$white
+[void](Button $sp 'ZIP-inbox' 12 211 135 30 {OpenBgFolder 'watchFolder'})
+[void](Button $sp 'ZIP-archief' 157 211 135 30 {OpenBgFolder 'archiveFolder'})
+[void](Button $sp 'Logboek' 302 211 135 30 {OpenBgLog})
+[void](Button $sp 'Vernieuwen' 447 211 135 30 {RefreshBg})
+[void](Button $sp 'Herstart worker' 592 211 150 30 {RestartBg})
+[void](Button $sp 'ZIP-map instellen' 12 250 190 30 {SetBgFolder})
+[void](Button $sp 'Bestaande worker koppelen' 214 250 248 30 {LinkLegacy})
+$autoSw=SwitchButton $sp 'Starten met Windows' 474 250 270 30 {ToggleBgStartup}
+$script:logView=$false
+function GetBgView{
+ $v=ReadBg
+ if($v.legacyFolder){$conf=Get-Content (Join-Path $v.legacyFolder 'settings.json') -Raw|ConvertFrom-Json;return @{local=$v;config=$conf;status=(ReadBgStatus (Join-Path $v.legacyFolder 'status.json'));legacy=$true}}
+ return @{local=$v;config=$v;status=(ReadBgStatus $bgStatusFile);legacy=$false}
+}
+function EnsureWorker{
+ $v=ReadBg
+ if($v.legacyFolder -or (!$v.zipEnabled -and !$v.capsEnabled)){return}
+ if(BgAlive (ReadBgStatus $bgStatusFile)){return}
+ if(LegacyRunning){throw 'Bestaande Multitool-worker actief. Koppel die eerst.'}
+ Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+$script:appPath+'" -Worker') -WindowStyle Hidden
+}
+function SetBgFolder{
+ try{
+  $v=ReadBg
+  if($v.legacyFolder){Msg 'De gekoppelde worker gebruikt zijn bestaande mappen. Deze worden niet gewijzigd.';return}
+  if($v.zipEnabled){Msg 'Schakel ZIP uitpakken eerst uit.';return}
+  $folder=ChooseFolder 'Kies een lege, aparte ZIP-inbox. ZIPs worden na uitpakken verplaatst naar ZIP-archief.'
+  if(!$folder){return}
+  if(@(Get-ChildItem -LiteralPath $folder -Force).Count){throw 'Kies een lege map voor de eigen ZIP-helper.'}
+  $v.watchFolder=$folder;SaveBg $v;Feedback 'ZIP-inbox opgeslagen.';RefreshBg
+ }catch{Feedback $_.Exception.Message 'error';Msg $_.Exception.Message}
+}
+function LinkLegacy{
+ try{
+  $v=ReadBg
+  if($v.legacyFolder){
+   if([Windows.Forms.MessageBox]::Show('Koppeling verwijderen? De bestaande worker blijft ongewijzigd.','Launch Control','YesNo') -eq 'Yes'){$v.legacyFolder='';SaveBg $v}
+  }else{
+   if($v.zipEnabled -or $v.capsEnabled -or (BgAlive (ReadBgStatus $bgStatusFile))){throw 'Schakel eigen helpers eerst uit en wacht tot de worker gestopt is.'}
+   $path=ChooseFolder 'Kies de lokale installatiemap van de bestaande Multitool.'
+   if(!$path){return}
+   $conf=Get-Content (Join-Path $path 'settings.json') -Raw|ConvertFrom-Json
+   if(!(Test-Path (Join-Path $path 'Multitool.ps1')) -or $null -eq $conf.PSObject.Properties['zipEnabled'] -or $null -eq $conf.PSObject.Properties['capsEnabled']){throw 'Geen compatibele worker gevonden.'}
+   if([Windows.Forms.MessageBox]::Show('Bestaande worker koppelen? Je kunt daarna zijn instellingen vanuit Launch Control wijzigen.','Launch Control','YesNo') -ne 'Yes'){return}
+   $v.legacyFolder=$path;SaveBg $v
+  }
+  Feedback 'Worker-koppeling opgeslagen.';RefreshBg
+ }catch{Feedback $_.Exception.Message 'error';Msg $_.Exception.Message}
+}
+function ToggleBg($key){
+ try{
+  $view=GetBgView;$v=$view.local;$conf=$view.config
+  if($view.legacy){
+   $path=Join-Path $v.legacyFolder 'settings.json'
+   $conf.$key=!([bool]$conf.$key)
+   Copy-Item $path "$path.lc.bak" -Force
+   $conf|ConvertTo-Json -Depth 8|Set-Content "$path.lc.tmp" -Encoding UTF8;Move-Item "$path.lc.tmp" $path -Force
+   if($conf.$key -and !(BgAlive $view.status)){Start-Process powershell.exe -ArgumentList ('-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+(Join-Path $v.legacyFolder 'Multitool.ps1')+'" -Background') -WindowStyle Hidden}
+  }else{
+   if(!$v[$key] -and (LegacyRunning)){throw 'Er draait al een bestaande worker. Koppel die eerst.'}
+   if($key -eq 'zipEnabled' -and !$v[$key] -and !$v.watchFolder){SetBgFolder;$v=ReadBg;if(!$v.watchFolder){return}}
+   $v[$key]=!([bool]$v[$key]);SaveBg $v;EnsureWorker
+  }
+  Feedback 'Instelling opgeslagen; live-status wordt gecontroleerd.'
+ }catch{Feedback $_.Exception.Message 'error';Msg $_.Exception.Message}
+ RefreshBg
+}
+function OpenBgFolder($key){
+ try{
+  $view=GetBgView
+  $path=if($view.legacy){$view.config.$key}elseif($key -eq 'archiveFolder' -and $view.config.watchFolder){Join-Path $view.config.watchFolder 'ZIP-archief'}else{$view.config.watchFolder}
+  if(!$path -or !(Test-Path -LiteralPath $path)){throw 'Map is nog niet beschikbaar.'}
+  Start-Process explorer.exe -ArgumentList ('"'+$path+'"')
+ }catch{Msg $_.Exception.Message}
+}
+function OpenBgLog{
+ try{$v=ReadBg;$path=if($v.legacyFolder){Join-Path $v.legacyFolder 'multitool.log'}else{$bgLogFile};if(!(Test-Path -LiteralPath $path)){throw 'Nog geen logboek.'};$script:logView=$true;$bgInfo.Text=(Get-Content -LiteralPath $path -Tail 6) -join [Environment]::NewLine;Feedback 'Laatste logregels weergegeven. Vernieuwen toont de status.'}catch{Msg $_.Exception.Message}
+}
+function ToggleBgStartup{
+ try{
+  $v=ReadBg;if($v.legacyFolder){Msg 'Windows-autostart van de gekoppelde worker blijft ongewijzigd.';return}
+  $shortcut=Join-Path ([Environment]::GetFolderPath('Startup')) 'Launch Control TEST.lnk'
+  if(Test-Path -LiteralPath $shortcut){Remove-Item -LiteralPath $shortcut;$v.autoStart=$false}
+  else{
+   $launcher=Join-Path $local 'Launcher\Start.ps1'
+   if(!(Test-Path -LiteralPath $launcher)){throw 'Installeer Launch Control eerst via de installer.'}
+   $lnk=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut)
+   $lnk.TargetPath=Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+   $lnk.Arguments='-NoProfile -STA -ExecutionPolicy Bypass -WindowStyle Hidden -File "'+$launcher+'" -Channel test'
+   $lnk.Save();$v.autoStart=$true
+  }
+  SaveBg $v;Feedback 'Windows-autostart bijgewerkt.'
+ }catch{Feedback $_.Exception.Message 'error';Msg $_.Exception.Message}
+ RefreshBg
+}
+function RestartBg{
+ try{
+  $view=GetBgView
+  if($view.legacy){throw 'Herstart van een gekoppelde worker blijft voorlopig in de bestaande installatie.'}
+  $v=$view.local
+  if(!(BgAlive $view.status)){EnsureWorker;Feedback 'Startopdracht gegeven.';return}
+  $off=$v.Clone();$off.zipEnabled=$false;$off.capsEnabled=$false;SaveBg $off
+  try{
+   $until=(Get-Date).AddSeconds(6)
+   while((Get-Process -Id $view.status.pid -ErrorAction SilentlyContinue) -and (Get-Date) -lt $until){Start-Sleep -Milliseconds 250}
+  }finally{SaveBg $v}
+  EnsureWorker;Feedback 'Herstart aangevraagd.'
+ }catch{Feedback $_.Exception.Message 'error';Msg $_.Exception.Message}
+ RefreshBg
+}
+function RefreshBg([switch]$Timer){
+ try{
+  $view=GetBgView;$live=BgAlive $view.status;$conf=$view.config;$st=$view.status
+  $bgMode.Text=$(if($view.legacy){'Gekoppelde worker'}else{'Eigen Launch Control-worker'})+' | '+$(if($live){'ACTIEF'}else{'NIET ACTIEF'})
+  $zipSw.Checked=[bool]$conf.zipEnabled;$zipSw.Invalidate()
+  $capsSw.Checked=[bool]$conf.capsEnabled;$capsSw.Invalidate()
+  $autoSw.Checked=if($view.legacy){[bool]$conf.autoStart}else{Test-Path (Join-Path ([Environment]::GetFolderPath('Startup')) 'Launch Control TEST.lnk')}
+  $autoSw.Invalidate()
+  if(!$Timer){$script:logView=$false}
+  if(!$script:logView){
+   $bgInfo.Text=@("ZIP-inbox: $($conf.watchFolder)","Laatste controle: $($st.lastZipCheck)","Laatste archief: $($st.lastZipArchived) $($st.lastZipName)","Laatste actie: $($st.lastZipAction)","Wachtend: $($st.pending) | Fout: $($st.lastError)") -join [Environment]::NewLine
+  }
+ }catch{$bgMode.Text='Status niet beschikbaar';$bgInfo.Text=$_.Exception.Message}
+}
+
 $cards=@{}
 function Refresh{
  foreach($key in $definitions.Keys){
   $c=$cards[$key];if(!$c){continue}
   $c.state.Text=Status $key
   $c.toggle.Text=if($cfg[$key].enabled){'AAN'}else{'UIT'}
-  $c.toggle.BackColor=if($cfg[$key].enabled){$gold}else{$red}
-  $c.toggle.ForeColor=if($cfg[$key].enabled){$bg}else{$white}
+  $c.toggle.Checked=[bool]$cfg[$key].enabled;$c.toggle.Invalidate()
+  $c.toggle.ForeColor=$white
   $c.open.Enabled=($cfg[$key].enabled -and (ValidateTarget $key))
  }
 }
-$i=0
+$indexes=@{apps=0;links=0;services=0}
 foreach($key in $definitions.Keys){
  $p=New-Object Windows.Forms.Panel;$p.BackColor=$panel
- $p.SetBounds((20+($i%2)*395),(110+[Math]::Floor($i/2)*139),380,126);$f.Controls.Add($p)
+ $group=if($key -eq 'service'){'services'}elseif($key -in @('github','chatgpt','balie')){'links'}else{'apps'}
+ $i=$indexes[$group];$indexes[$group]++
+ $offset=if($group -eq 'services'){296}else{0}
+ $p.SetBounds((5+($i%2)*390),($offset+[Math]::Floor($i/2)*139),375,126);$pages[$group].Controls.Add($p)
  [void](Label $p $definitions[$key].Name 12 8 350 26 15)
  $state=Label $p '' 12 39 350 38 9
- $toggle=Button $p 'UIT' 12 82 90 30 {
+ $toggle=SwitchButton $p 'UIT' 12 82 90 30 {
   param($sender,$event)
   $k=[string]$sender.Tag
   $name=$definitions[$k].Name
@@ -209,10 +534,18 @@ foreach($key in $definitions.Keys){
  }
  $settings.Tag=$key
  $cards[$key]=@{state=$state;toggle=$toggle;open=$open}
- $i++
 }
 Refresh
-if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();$f.Close();$f.Dispose();Write-Output "UI_TEST_OK";return}
+ShowPage 'apps'
+if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();foreach($page in $pages.Keys){ShowPage $page;[Windows.Forms.Application]::DoEvents()};ShowPage 'apps';$f.Close();$f.Dispose();Write-Output "UI_TEST_OK";return}
+$uiMutex=New-Object Threading.Mutex($false,'Local\LaunchControl-Public-UI')
+$uiLock=$false
+try{$uiLock=$uiMutex.WaitOne(0)}catch [Threading.AbandonedMutexException]{$uiLock=$true}
+if(!$uiLock){
+ try{$event=[Threading.EventWaitHandle]::OpenExisting('Local\LaunchControl-Public-Show');[void]$event.Set();$event.Dispose();if($env:LC_READY_FILE){[IO.File]::WriteAllText($env:LC_READY_FILE,'bestaande instantie')}}catch{}
+ $uiMutex.Dispose();$f.Dispose();return
+}
+$uiSignal=New-Object Threading.EventWaitHandle($false,[Threading.EventResetMode]::AutoReset,'Local\LaunchControl-Public-Show')
 $script:quit=$false
 $tray=New-Object Windows.Forms.NotifyIcon
 $tray.Icon=$lcIcon;$tray.Text='Launch Control TEST'
@@ -228,8 +561,9 @@ $f.Add_FormClosing({param($sender,$event)if(!$script:quit -and $event.CloseReaso
 $f.Add_Shown({
  ShowLC
  Feedback "Launch Control $version - gereed."
+ try{EnsureWorker}catch{Feedback $_.Exception.Message 'error'}
  if($env:LC_READY_FILE){try{[IO.File]::WriteAllText($env:LC_READY_FILE,$version)}catch{}}
  $tray.ShowBalloonTip(2000,'Launch Control','Gereed - programma is geopend.','Info')
 })
-$timer=New-Object Windows.Forms.Timer;$timer.Interval=5000;$timer.Add_Tick({Refresh});$timer.Start()
-try{$tray.Visible=$true;[Windows.Forms.Application]::Run($f)}finally{$timer.Dispose();$tray.Visible=$false;$tray.Dispose();$menu.Dispose();$f.Dispose();$lcIcon.Dispose();$iconStream.Dispose()}
+$timer=New-Object Windows.Forms.Timer;$timer.Interval=5000;$timer.Add_Tick({Refresh;if($script:pageId -eq 'services'){RefreshBg -Timer};if($uiSignal.WaitOne(0)){ShowLC}});$timer.Start()
+try{$tray.Visible=$true;[Windows.Forms.Application]::Run($f)}finally{$timer.Dispose();$tray.Visible=$false;$tray.Dispose();$menu.Dispose();$f.Dispose();$lcIcon.Dispose();$iconStream.Dispose();$uiSignal.Dispose();$uiMutex.ReleaseMutex();$uiMutex.Dispose()}
