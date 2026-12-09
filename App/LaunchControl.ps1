@@ -116,7 +116,7 @@ public static class LCIdle {
 }
 
 $cfgFile=Join-Path $local 'modules.json'
-$version='2026.12.08.9'
+$version='2026.12.09.5'
 $definitions=[ordered]@{
  extension=@{Name='Chrome-extensie';Kind='extension'}
  application=@{Name='Windows-app';Kind='application'}
@@ -407,8 +407,37 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
+public static class LCShape {
+ public static GraphicsPath Round(float x,float y,float w,float h,float r){
+  GraphicsPath p=new GraphicsPath();float d=Math.Min(2*r,Math.Min(w,h));
+  if(d<=0){p.AddRectangle(new RectangleF(x,y,w,h));return p;}
+  p.AddArc(x,y,d,d,180,90);p.AddArc(x+w-d,y,d,d,270,90);p.AddArc(x+w-d,y+h-d,d,d,0,90);p.AddArc(x,y+h-d,d,d,90,90);p.CloseFigure();return p;
+ }
+ public static void Apply(Control c,int r){if(c.Width<=0||c.Height<=0)return;Region old=c.Region;using(var p=Round(0,0,c.Width,c.Height,r)){c.Region=new Region(p);}if(old!=null)old.Dispose();}
+}
+public class LCButton : Button {
+ public bool GoldOutline{get;set;}
+ bool hover;
+ public LCButton(){FlatStyle=FlatStyle.Flat;FlatAppearance.BorderSize=0;UseVisualStyleBackColor=false;Cursor=Cursors.Hand;SetStyle(ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw,true);}
+ protected override void OnSizeChanged(EventArgs e){base.OnSizeChanged(e);LCShape.Apply(this,7);}
+ protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
+ protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}
+ protected override void OnGotFocus(EventArgs e){base.OnGotFocus(e);Invalidate();}
+ protected override void OnLostFocus(EventArgs e){base.OnLostFocus(e);Invalidate();}
+ protected override void OnPaint(PaintEventArgs e){
+  if(Width<4||Height<4)return;
+  Graphics g=e.Graphics;g.Clear(Parent==null?BackColor:Parent.BackColor);g.SmoothingMode=SmoothingMode.AntiAlias;
+  using(var p=LCShape.Round(.75f,.75f,Width-1.5f,Height-1.5f,7)){
+   Color fill=Enabled?(hover?ControlPaint.Light(BackColor,.18f):BackColor):Color.FromArgb(74,54,49);
+   using(var b=new SolidBrush(fill)){g.FillPath(b,p);}
+   if(GoldOutline||Focused){using(var pen=new Pen(Color.FromArgb(232,189,88),1.25f)){g.DrawPath(pen,p);}}
+  }
+  TextRenderer.DrawText(g,Text,Font,ClientRectangle,Enabled?ForeColor:Color.FromArgb(145,133,117),TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis);
+ }
+}
 public class LCWindow : Form {
- public LCWindow(){FormBorderStyle=FormBorderStyle.None;}
+ public LCWindow(){FormBorderStyle=FormBorderStyle.None;SetStyle(ControlStyles.ResizeRedraw,true);}
+ protected override void OnPaint(PaintEventArgs e){base.OnPaint(e);if(Width<20||Height<20)return;e.Graphics.SmoothingMode=SmoothingMode.AntiAlias;using(var pen=new Pen(Color.FromArgb(191,153,65),1.5f))using(var p=LCShape.Round(1,1,ClientSize.Width-3,ClientSize.Height-3,WindowState==FormWindowState.Maximized?0:9)){e.Graphics.DrawPath(pen,p);}}
  public void MaxArea(){MaximizedBounds=Screen.FromControl(this).WorkingArea;}
  protected override void OnSizeChanged(EventArgs e){
   base.OnSizeChanged(e);
@@ -445,11 +474,11 @@ function Label($parent,$text,$x,$y,$w,$h,$size=10){
  $l.ForeColor=$gold;$l.Font=New-Object Drawing.Font('Segoe UI',$size);$parent.Controls.Add($l);return $l
 }
 function Button($parent,$text,$x,$y,$w,$h,$action){
- $b=New-Object Windows.Forms.Button;$b.Text=$text;$b.SetBounds($x,$y,$w,$h)
+ $b=New-Object LCButton;$b.Text=$text;$b.SetBounds($x,$y,$w,$h)
  $b.FlatStyle='Flat';$b.FlatAppearance.BorderSize=0;$b.UseVisualStyleBackColor=$false;$b.BackColor=$red;$b.ForeColor=$white;$b.Add_Click($action);$parent.Controls.Add($b);return $b
 }
 $header=New-Object Windows.Forms.Panel
-$header.SetBounds(0,0,$f.ClientSize.Width,139)
+$header.SetBounds(4,4,($f.ClientSize.Width-8),139)
 $header.Anchor='Top,Left,Right';$header.BackColor=[Drawing.ColorTranslator]::FromHtml('#1E1919')
 $f.Controls.Add($header)
 [void](Label $header 'KT  /  LAUNCH CONTROL' 22 8 500 20 9)
@@ -466,7 +495,7 @@ $refreshTop=Button $header 'Vernieuwen' ($header.ClientSize.Width-158) 29 136 34
   Feedback 'Overzicht vernieuwd.'
  }catch{Feedback $_.Exception.Message 'error'}
 }
-$refreshTop.Anchor='Top,Right'
+$refreshTop.Anchor='Top,Right';$refreshTop.GoldOutline=$true;$refreshTop.Invalidate()
 $refreshTop.Top=49
 function ToggleMax{
  if($f.WindowState -eq 'Maximized'){$f.WindowState='Normal'}
@@ -479,7 +508,7 @@ $chromeMin.AccessibleName='Minimaliseren naar systeemvak'
 $chromeMax.AccessibleName='Maximaliseren of herstellen'
 $chromeClose.AccessibleName='Sluiten naar systeemvak'
 foreach($b in @($chromeMin,$chromeMax,$chromeClose)){
- $b.Anchor='Top,Right';$b.BackColor=$header.BackColor;$b.ForeColor=$white
+ $b.Anchor='Top,Right';$b.BackColor=$header.BackColor;$b.ForeColor=$gold
  $b.Font=New-Object Drawing.Font('Segoe UI',12)
  $b.FlatAppearance.MouseOverBackColor=[Drawing.ColorTranslator]::FromHtml('#59472D')
  $b.Cursor=[Windows.Forms.Cursors]::Hand
@@ -521,7 +550,7 @@ public class LCSwitch : CheckBox {
   using(var b=new SolidBrush(track)){e.Graphics.FillEllipse(b,1,y,22,22);e.Graphics.FillRectangle(b,12,y,20,22);e.Graphics.FillEllipse(b,21,y,22,22);}
   using(var b=new SolidBrush(Checked?Color.FromArgb(24,18,18):Color.FromArgb(232,189,88))){e.Graphics.FillEllipse(b,Checked?23:3,y+3,16,16);}
   TextRenderer.DrawText(e.Graphics,Text,Font,new Rectangle(50,0,Math.Max(1,Width-50),Height),ForeColor,TextFormatFlags.VerticalCenter|TextFormatFlags.Left);
-  if(Focused)ControlPaint.DrawFocusRectangle(e.Graphics,ClientRectangle);
+  if(Focused){using(var pen=new Pen(Color.FromArgb(232,189,88),1)){e.Graphics.DrawRectangle(pen,0,0,Width-1,Height-1);}}
  }
 }
 '@
@@ -794,10 +823,41 @@ foreach($key in $definitions.Keys){
   Refresh
  }
  $settings.Tag=$key
- $cards[$key]=@{state=$state;toggle=$toggle;open=$open}
+ $cards[$key]=@{state=$state;toggle=$toggle;open=$open;panel=$p;group=$group};[LCShape]::Apply($p,9)
 }
+function LayoutAppCards{
+ if($script:layoutBusy){return}
+ $script:layoutBusy=$true
+ try{
+  $appPage=$pages.apps;$appPage.AutoScroll=$false
+  $cols=[Math]::Max(1,[Math]::Min(3,[int][Math]::Floor(($appPage.ClientSize.Width-10)/390)))
+  $items=@($definitions.Keys|Where-Object {$cards[$_].group -eq 'apps'})
+  $need=[int][Math]::Ceiling($items.Count/$cols)*139
+  if($need -gt $appPage.ClientSize.Height){$appPage.AutoScroll=$true;$cols=[Math]::Max(1,[Math]::Min(3,[int][Math]::Floor(($appPage.ClientSize.Width-27)/390)))}
+  $i=0
+  foreach($key in $items){$c=$cards[$key].panel;$pos=$appPage.AutoScrollPosition;$c.Location=New-Object Drawing.Point([int](5+($i%$cols)*390+$pos.X),[int]([Math]::Floor($i/$cols)*139+$pos.Y));$i++}
+  foreach($id in @('services','links','files')){
+   $page=$pages[$id];$needW=0;$needH=0
+   foreach($c in $page.Controls){$needW=[Math]::Max($needW,$c.Right-$page.AutoScrollPosition.X+5);$needH=[Math]::Max($needH,$c.Bottom-$page.AutoScrollPosition.Y+5)}
+   $page.AutoScroll=($needW -gt $page.ClientSize.Width -or $needH -gt $page.ClientSize.Height)
+  }
+ }finally{$script:layoutBusy=$false}
+}
+function FitLC{
+ if($f.WindowState -ne 'Normal'){return}
+ $area=[Windows.Forms.Screen]::FromControl($f).WorkingArea
+ $w=[Math]::Min(1280,$area.Width-24)
+ $cols=[Math]::Max(1,[Math]::Min(3,[int][Math]::Floor(($w-75)/390)))
+ $h=[Math]::Min($area.Height-24,[Math]::Max(720,([Math]::Ceiling($indexes.apps/$cols)*139+300)))
+ $f.MinimumSize=New-Object Drawing.Size([Math]::Min(860,$w),[Math]::Min(665,$h))
+ $f.Size=New-Object Drawing.Size([int]$w,[int]$h)
+ $f.Location=New-Object Drawing.Point([int]($area.X+($area.Width-$w)/2),[int]($area.Y+($area.Height-$h)/2))
+ LayoutAppCards
+}
+$pages.apps.Add_Resize({LayoutAppCards})
 Refresh
 ShowPage 'apps'
+FitLC
 if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();foreach($page in $pages.Keys){$nav[$page].PerformClick();[Windows.Forms.Application]::DoEvents();if($script:pageId -ne $page -or !$pages[$page].Visible -or $nav[$page].Parent -ne $header){throw "Menutest mislukt: $page"}};if(!(ValidRepo 'sample/private-apps') -or (ValidRepo '../apps')){throw 'Repo validatie mislukt'}
 if((SafeRepoPath 'dir/test file.zip') -ne 'dir/test%20file.zip'){throw 'Pad encoding mislukt'}
 $rejected=$false;try{[void](SafeRepoPath '../bad.zip')}catch{$rejected=$true}
@@ -805,6 +865,8 @@ if(!$rejected){throw 'Padcontrole mislukt'}
 $nav['links'].PerformClick();if(!$privatePanel.Visible){throw 'Prive appbron niet zichtbaar'}
 $nav['apps'].PerformClick();$refreshTop.PerformClick();
 if($f.FormBorderStyle -ne 'None'){throw 'Eigen titelbalk ontbreekt'}
+if(!$refreshTop.GoldOutline){throw 'Gouden knoprand ontbreekt'}
+LayoutAppCards;[Windows.Forms.Application]::DoEvents();Write-Output ('SCROLL_APPS V='+$pages.apps.VerticalScroll.Visible+' H='+$pages.apps.HorizontalScroll.Visible+' size='+$f.Size+' page='+$pages.apps.ClientSize)
 foreach($b in @($chromeMin,$chromeMax,$chromeClose)){if(!$b.Visible -or $b.Right -gt $header.ClientSize.Width -or $b.Left -lt 0){throw 'Vensterknop niet zichtbaar'}}
 $chromeMax.PerformClick();[Windows.Forms.Application]::DoEvents()
 if($f.WindowState -ne 'Maximized'){throw 'Maximaliseren mislukt'}
@@ -827,10 +889,11 @@ $tray=New-Object Windows.Forms.NotifyIcon
 $tray.Icon=$lcIcon;$tray.Text='Launch Control TEST'
 $menu=New-Object Windows.Forms.ContextMenuStrip
 function ShowLC{
- $f.Show();if($f.WindowState -eq 'Minimized'){$f.WindowState='Normal'};$f.TopMost=$true;$f.Activate();$f.TopMost=$false
+ $f.Show();if($f.WindowState -eq 'Minimized'){$f.WindowState='Normal'};FitLC;$f.TopMost=$true;$f.Activate();$f.TopMost=$false
 }
 [void]$menu.Items.Add('Launch Control openen',$null,{ShowLC})
 [void]$menu.Items.Add('Afsluiten',$null,{$script:quit=$true;$f.Close()})
+$menu.BackColor=$bg;$menu.ForeColor=$gold;$menu.ShowImageMargin=$false;foreach($item in $menu.Items){$item.BackColor=$bg;$item.ForeColor=$gold}
 $tray.ContextMenuStrip=$menu
 $tray.Add_DoubleClick({ShowLC})
 $f.Add_FormClosing({param($sender,$event)if(!$script:quit -and $event.CloseReason -eq 'UserClosing'){$event.Cancel=$true;$f.Hide();$tray.ShowBalloonTip(2000,'Launch Control','Launch Control blijft actief in het systeemvak.','Info')}})
