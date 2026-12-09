@@ -116,8 +116,9 @@ public static class LCIdle {
 }
 
 $cfgFile=Join-Path $local 'modules.json'
-$version='2026.12.09.5'
+$version='2026.12.09.6'
 $definitions=[ordered]@{
+ dashboard=@{Name='Dashboard';Kind='extension'}
  extension=@{Name='Chrome-extensie';Kind='extension'}
  application=@{Name='Windows-app';Kind='application'}
  service=@{Name='Windows-service';Kind='service'}
@@ -151,7 +152,7 @@ function ValidateTarget($key){
  'link' {try{$uri=[uri]$m.target;return ($uri.IsAbsoluteUri -and ($uri.Scheme -eq 'https' -or ($key -eq 'balie' -and $uri.Scheme -eq 'http')) -and !$uri.UserInfo)}catch{return $false}}
  }
 }
-if($SelfTest){if($definitions.Count -ne 11){exit 1};'SELFTEST_OK '+$version;exit 0}
+if($SelfTest){if($definitions.Count -ne 12){exit 1};'SELFTEST_OK '+$version;exit 0}
 [Windows.Forms.Application]::EnableVisualStyles()
 $bg=[Drawing.ColorTranslator]::FromHtml('#151313')
 $gold=[Drawing.ColorTranslator]::FromHtml('#E8BD58')
@@ -269,13 +270,36 @@ function LocalPackagePath($root,$relative){
  if(!$full.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Onveilig pakketpad.'}
  return $full
 }
+function FindDashboardCatalog{
+ $gh=FindGh
+ $ErrorActionPreference='Continue'
+ $repos=& $gh repo list --limit 100 --json nameWithOwner,isPrivate 2>$null
+ if($LASTEXITCODE -ne 0){throw 'Prive-repositories konden niet worden opgehaald.'}
+ $matches=@()
+ foreach($item in @((($repos -join [Environment]::NewLine)|ConvertFrom-Json)|Where-Object {$_.isPrivate})){
+  $name=[string]$item.nameWithOwner
+  if(!(ValidRepo $name)){continue}
+  try{$cat=ReadPrivateCatalog $name;if(@($cat.apps|Where-Object {$_.id -eq 'dashboard'}).Count -eq 1){$matches+= $name}}catch{}
+ }
+ if($matches.Count -ne 1){throw 'Geen unieke prive-appcatalogus met Dashboard gevonden. Controleer GitHub-toegang of stel de appbron in bij Koppelingen.'}
+ $repo=$matches[0]
+ if([Windows.Forms.MessageBox]::Show(('Dashboard-appbron koppelen? '+$repo),'Launch Control','YesNo') -ne 'Yes'){return ''}
+ New-Item -ItemType Directory $local -Force|Out-Null
+ @{repository=$repo}|ConvertTo-Json|Set-Content "$privateConfig.tmp" -Encoding UTF8
+ Move-Item "$privateConfig.tmp" $privateConfig -Force
+ RefreshPrivate
+ return $repo
+}
 function TryPrivateSetup($key){
- $repo=GetPrivateSource;if(!$repo){return 'none'}
+ if($key -eq 'dashboard' -and !(GitHubConnected)){LoginPrivate;if(!(GitHubConnected)){return 'cancel'}}
+ $repo=GetPrivateSource
+ if(!$repo -and $key -eq 'dashboard'){Feedback 'Dashboard-appbron zoeken in prive-GitHub...' 'busy';$repo=FindDashboardCatalog;if(!$repo){return 'cancel'}}
+ if(!$repo){return 'none'}
  if($definitions[$key].Kind -notin @('application','extension')){return 'none'}
  Feedback 'Prive-appcatalogus ophalen...' 'busy'
  $cat=ReadPrivateCatalog $repo
  $entries=@($cat.apps|Where-Object {$_.id -eq $key})
- if($entries.Count -eq 0){return 'none'}
+ if($entries.Count -eq 0){if($key -eq 'dashboard'){throw 'Dashboard ontbreekt in gekoppelde appcatalogus. Controleer de appbron bij Koppelingen.'};return 'none'}
  if($entries.Count -ne 1){throw 'Appcatalogus bevat meerdere versies voor dit onderdeel.'}
  $a=$entries[0]
  if(!(ValidRepo ([string]$a.repository)) -or $a.ref -notmatch '^[A-Fa-f0-9]{40}$' -or $a.sha256 -notmatch '^[A-Fa-f0-9]{64}$' -or $a.version -notmatch '^[A-Za-z0-9._-]{1,50}$'){throw 'Onvolledige pakketgegevens.'}
@@ -328,6 +352,7 @@ function SetupModule($key){
   $fromPrivate=TryPrivateSetup $key
   if($fromPrivate -eq 'done'){return (ValidateTarget $key)}
   if($fromPrivate -eq 'cancel'){return $false}
+   if($key -eq 'dashboard'){throw 'Dashboardpakket niet beschikbaar in prive-GitHub.'}
  }
  $m=$cfg[$key];$kind=$definitions[$key].Kind
  switch($kind){
@@ -393,7 +418,7 @@ function StartModule($key){
    $script:owned[$key]=Start-Process powershell.exe -ArgumentList ('-NoProfile -STA -ExecutionPolicy Bypass -File "'+$m.target+'"') -PassThru
   }else{$script:owned[$key]=Start-Process -FilePath $m.target -PassThru}
  }
- 'extension' {Msg 'Beheer deze extensie in chrome://extensions/'}
+ 'extension' {if($key -eq 'dashboard'){Msg ('Open chrome://extensions, zet ontwikkelaarsmodus aan en kies Uitgepakte extensie laden. Map: '+$m.target);$chrome=Get-Command chrome.exe -ErrorAction SilentlyContinue;if($chrome){Start-Process $chrome.Source 'chrome://extensions/'}else{foreach($p in @("$env:ProgramFiles\Google\Chrome\Application\chrome.exe","${env:ProgramFiles(x86)}\Google\Chrome\Application\chrome.exe","$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe")){if(Test-Path -LiteralPath $p){Start-Process $p 'chrome://extensions/';break}}}}else{Msg 'Beheer deze extensie in chrome://extensions/'}}
  'link' {Start-Process $m.target}
  }
 }
@@ -763,7 +788,7 @@ function Refresh{
   $c.toggle.Text=if($cfg[$key].enabled){'AAN'}else{'UIT'}
   $c.toggle.Checked=[bool]$cfg[$key].enabled;$c.toggle.Invalidate()
   $c.toggle.ForeColor=$white
-  $c.open.Enabled=($cfg[$key].enabled -and (ValidateTarget $key))
+  $c.open.Enabled=($key -eq 'dashboard' -or ($cfg[$key].enabled -and (ValidateTarget $key)))
  }
 }
 $indexes=@{apps=0;links=0;services=0}
@@ -801,6 +826,10 @@ foreach($key in $definitions.Keys){
   $k=[string]$sender.Tag;$name=$definitions[$k].Name
   Feedback "$name - start aangevraagd..." 'busy'
   try{
+   if($k -eq 'dashboard'){
+    if(!(ValidateTarget $k)){if(!(SetupModule $k)){Feedback 'Dashboard - installatie niet afgerond.' 'busy';Refresh;return}}
+    $cfg[$k].enabled=$true;Save
+   }
    StartModule $k
    if($definitions[$k].Kind -eq 'extension'){Feedback "$name - handmatige actie in Chrome." 'busy'}
    elseif($definitions[$k].Kind -eq 'link'){Feedback "$name - browser geopend; aanmelding niet gecontroleerd."}
@@ -809,6 +838,7 @@ foreach($key in $definitions.Keys){
   Refresh
  }
  $open.Tag=$key
+ if($key -eq 'dashboard'){$open.Text='Installeren / openen'}
  $settings=Button $p 'Instellen' 253 82 113 30 {
   param($sender,$event)
   $k=[string]$sender.Tag;$name=$definitions[$k].Name
@@ -864,6 +894,7 @@ $rejected=$false;try{[void](SafeRepoPath '../bad.zip')}catch{$rejected=$true}
 if(!$rejected){throw 'Padcontrole mislukt'}
 $nav['links'].PerformClick();if(!$privatePanel.Visible){throw 'Prive appbron niet zichtbaar'}
 $nav['apps'].PerformClick();$refreshTop.PerformClick();
+if(!$cards['dashboard'].open.Enabled){throw 'Dashboard installatieknop niet beschikbaar'}
 if($f.FormBorderStyle -ne 'None'){throw 'Eigen titelbalk ontbreekt'}
 if(!$refreshTop.GoldOutline){throw 'Gouden knoprand ontbreekt'}
 LayoutAppCards;[Windows.Forms.Application]::DoEvents();Write-Output ('SCROLL_APPS V='+$pages.apps.VerticalScroll.Visible+' H='+$pages.apps.HorizontalScroll.Visible+' size='+$f.Size+' page='+$pages.apps.ClientSize)
