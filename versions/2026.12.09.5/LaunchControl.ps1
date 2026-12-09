@@ -846,8 +846,8 @@ function LayoutAppCards{
 function FitLC{
  if($f.WindowState -ne 'Normal'){return}
  $area=[Windows.Forms.Screen]::FromControl($f).WorkingArea
- $w=[Math]::Min(1240,$area.Width-24)
- $cols=[Math]::Max(1,[Math]::Min(3,[int][Math]::Floor(($w-65)/390)))
+ $w=[Math]::Min(1280,$area.Width-24)
+ $cols=[Math]::Max(1,[Math]::Min(3,[int][Math]::Floor(($w-75)/390)))
  $h=[Math]::Min($area.Height-24,[Math]::Max(720,([Math]::Ceiling($indexes.apps/$cols)*139+300)))
  $f.MinimumSize=New-Object Drawing.Size([Math]::Min(860,$w),[Math]::Min(665,$h))
  $f.Size=New-Object Drawing.Size([int]$w,[int]$h)
@@ -866,7 +866,7 @@ $nav['links'].PerformClick();if(!$privatePanel.Visible){throw 'Prive appbron nie
 $nav['apps'].PerformClick();$refreshTop.PerformClick();
 if($f.FormBorderStyle -ne 'None'){throw 'Eigen titelbalk ontbreekt'}
 if(!$refreshTop.GoldOutline){throw 'Gouden knoprand ontbreekt'}
-Write-Output ('SCROLL_APPS V='+$pages.apps.VerticalScroll.Visible+' H='+$pages.apps.HorizontalScroll.Visible)
+LayoutAppCards;[Windows.Forms.Application]::DoEvents();Write-Output ('SCROLL_APPS V='+$pages.apps.VerticalScroll.Visible+' H='+$pages.apps.HorizontalScroll.Visible+' size='+$f.Size+' page='+$pages.apps.ClientSize)
 foreach($b in @($chromeMin,$chromeMax,$chromeClose)){if(!$b.Visible -or $b.Right -gt $header.ClientSize.Width -or $b.Left -lt 0){throw 'Vensterknop niet zichtbaar'}}
 $chromeMax.PerformClick();[Windows.Forms.Application]::DoEvents()
 if($f.WindowState -ne 'Maximized'){throw 'Maximaliseren mislukt'}
