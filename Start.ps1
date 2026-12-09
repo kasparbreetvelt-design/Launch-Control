@@ -57,8 +57,7 @@ function GetArchiveIdentity{
 }
 if($ArchiveProfile){
  Add-Type -AssemblyName Microsoft.VisualBasic
- if(!(Test-Path -LiteralPath $archiveConfig)){throw 'Configureer eerst het privearchief.'}
- $cfg=Get-Content -LiteralPath $archiveConfig -Raw -Encoding UTF8|ConvertFrom-Json
+ $cfg=if(Test-Path -LiteralPath $archiveConfig){Get-Content -LiteralPath $archiveConfig -Raw -Encoding UTF8|ConvertFrom-Json}else{[pscustomobject]@{enabled=$true}}
  $name=[Microsoft.VisualBasic.Interaction]::InputBox('Gebruik dezelfde naam of initialen als bij de installatie en snelle teksten.','Launch Control - Wijzigingenregister',[string]$cfg.profileName).Trim()
  if(!$name){return}
  if($name -notmatch "^[\p{L}\p{M}][\p{L}\p{M} .'-]{0,59}$"){throw 'Gebruik een naam of initialen, geen e-mailadres of andere gegevens.'}
@@ -111,15 +110,21 @@ function SendArchiveQueue{
  try{
   if(!(Test-Path -LiteralPath $archiveConfig)){return}
   $cfg=Get-Content -LiteralPath $archiveConfig -Raw -Encoding UTF8|ConvertFrom-Json
-  if($cfg.enabled -ne $true -or $cfg.repository -notmatch '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -or $cfg.repository -match '(^|/)\.{1,2}($|/)'){return}
+  if($cfg.enabled -ne $true){return}
   $pending=Join-Path $archiveRoot 'pending'
   if(!(Test-Path -LiteralPath $pending)){return}
   $items=@(Get-ChildItem -LiteralPath $pending -File -Filter '*.json'|Sort-Object LastWriteTime|Select-Object -First 1)
   if(!$items.Count){return}
   $gh=FindArchiveCommand 'gh.exe';if(!$gh){ArchiveNote 'GitHub CLI ontbreekt; wijzigingen wachten lokaal';return}
-  $repo=[string]$cfg.repository
-  $privacy=InvokeArchiveTool $gh ('api --hostname github.com repos/'+$repo+' --jq .private') $pending 8000
-  if($privacy.code -ne 0 -or $privacy.output.Trim() -ne 'true'){ArchiveNote 'Priverepository niet bevestigd; niets verstuurd';return}
+  # Separate the admin archive from the employee app catalog; fail closed.
+  $owner='kasparbreetvelt-design'
+  $repo=$owner+'/Archive'
+  $who=InvokeArchiveTool $gh 'api --hostname github.com user --jq .login' $pending 8000
+  if($who.code -ne 0 -or $who.output.Trim() -cne $owner){ArchiveNote 'Medewerker: wijzigingen blijven lokaal voor beheer';return}
+  $access=InvokeArchiveTool $gh ('api --hostname github.com repos/'+$repo) $pending 8000
+  if($access.code -ne 0){ArchiveNote 'Beheerarchief niet beschikbaar; niets verstuurd';return}
+  $details=$access.output|ConvertFrom-Json
+  if($details.private -ne $true -or $details.permissions.admin -ne $true -or [string]$details.full_name -ine $repo){ArchiveNote 'Beheerrechten niet bevestigd; niets verstuurd';return}
   $item=$items[0]
   if($item.Name -notmatch '^\d{4}\.\d{2}\.\d{2}\.\d+-\d{4}\.\d{2}\.\d{2}\.\d+-[a-f0-9]{64}\.json$'){return}
   $entry=Get-Content -LiteralPath $item.FullName -Raw -Encoding UTF8|ConvertFrom-Json

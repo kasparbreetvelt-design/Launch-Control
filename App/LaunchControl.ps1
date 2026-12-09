@@ -116,7 +116,7 @@ public static class LCIdle {
 }
 
 $cfgFile=Join-Path $local 'modules.json'
-$version='2026.12.09.6'
+$version='2026.12.09.7'
 $definitions=[ordered]@{
  dashboard=@{Name='Dashboard';Kind='extension'}
  extension=@{Name='Chrome-extensie';Kind='extension'}
@@ -187,6 +187,74 @@ function GitHubConnected{
  $ErrorActionPreference='Continue';$gh=FindGh;if(!$gh){return $false}
  try{& $gh auth status --hostname github.com 2>$null|Out-Null;return ($LASTEXITCODE -eq 0)}catch{return $false}
 }
+# Admin authorization uses the authenticated GitHub account and server permissions,
+# not the employee display name or a locally editable role setting.
+$script:adminAllowed=$false
+$adminOwner='kasparbreetvelt-design'
+$adminRepo=$adminOwner+'/Archive'
+function TestAdminGrant($login,$details){
+ return ([string]$login -ceq $adminOwner -and $null -ne $details -and $details.private -eq $true -and $details.permissions.admin -eq $true -and [string]$details.full_name -ieq $adminRepo)
+}
+function ReadRoleApi($endpoint){
+ $gh=FindGh;if(!$gh){return $null}
+ $si=New-Object Diagnostics.ProcessStartInfo
+ $si.FileName=$gh;$si.Arguments='api --hostname github.com '+$endpoint
+ $si.UseShellExecute=$false;$si.CreateNoWindow=$true;$si.RedirectStandardOutput=$true;$si.RedirectStandardError=$true
+ $si.EnvironmentVariables['GH_PROMPT_DISABLED']='1'
+ $p=New-Object Diagnostics.Process;$p.StartInfo=$si
+ try{
+  [void]$p.Start();$out=$p.StandardOutput.ReadToEndAsync();$err=$p.StandardError.ReadToEndAsync()
+  if(!$p.WaitForExit(6000)){try{$p.Kill()}catch{};return $null}
+  if($p.ExitCode -ne 0){return $null}
+  return ($out.GetAwaiter().GetResult()|ConvertFrom-Json)
+ }catch{return $null}finally{$p.Dispose()}
+}
+function TestAdminAccess{
+ if($VisualTest){return $false}
+ $who=ReadRoleApi 'user'
+ if([string]$who.login -cne $adminOwner){return $false}
+ $details=ReadRoleApi ('repos/'+$adminRepo)
+ return (TestAdminGrant $who.login $details)
+}
+function UpdateAdminRole{
+ $script:adminAllowed=TestAdminAccess
+ if($nav -and $nav.ContainsKey('admin')){
+  $nav['admin'].Visible=$script:adminAllowed
+  LayoutTopMenu
+  if(!$script:adminAllowed -and $script:pageId -eq 'admin'){ShowPage 'apps'}
+ }
+}
+function RequireAdmin{
+ if(TestAdminAccess){return $true}
+ $script:adminAllowed=$false
+ if($nav -and $nav.ContainsKey('admin')){$nav['admin'].Visible=$false;LayoutTopMenu;if($script:pageId -eq 'admin'){ShowPage 'apps'}}
+ Msg 'Alleen het geautoriseerde GitHub-beheeraccount met beheerrechten mag dit onderdeel gebruiken.'
+ return $false
+}
+function OpenAdminArchive{
+ if(!(RequireAdmin)){return}
+ Start-Process ('https://github.com/'+$adminRepo+'/tree/main/Launch-Control-Local-Changes')
+}
+function NewImprovement{
+ try{
+  $description=(InputText 'Welke verbetering wil je voorstellen? Vermeld geen klantgegevens, wachtwoorden of andere gevoelige informatie.').Trim()
+  if(!$description){return}
+  if($description.Length -gt 2000){throw 'Maximaal 2000 tekens.'}
+  $name='';$profileFile=Join-Path $local 'change-archive.json'
+  if(Test-Path -LiteralPath $profileFile){
+   $profile=Get-Content -LiteralPath $profileFile -Raw -Encoding UTF8|ConvertFrom-Json
+   $name=([string]$profile.profileName).Trim()
+   if($name -notmatch "^[\p{L}\p{M}][\p{L}\p{M} .'-]{0,59}$"){$name=''}
+  }
+  $dir=Join-Path $local 'LocalChanges\proposals'
+  New-Item -ItemType Directory -Path $dir -Force|Out-Null
+  $id=[guid]::NewGuid().ToString('N')
+  $data=[ordered]@{schema=1;id=$id;registeredAt=[DateTimeOffset]::Now.ToString('o');pc=$env:COMPUTERNAME;profileName=$name;version=$version;description=$description;status='nieuw'}
+  $data|ConvertTo-Json -Depth 4|Set-Content -LiteralPath (Join-Path $dir ($id+'.json')) -Encoding UTF8
+  Feedback 'Verbeteringsvoorstel lokaal opgeslagen. Beheer kan het later ophalen.'
+  Msg 'Voorstel opgeslagen op deze pc. Het is nog niet centraal verstuurd.'
+ }catch{Feedback $_.Exception.Message 'error';Msg $_.Exception.Message}
+}
 function LoginPrivate{
  try{
   $gh=FindGh
@@ -198,7 +266,7 @@ function LoginPrivate{
    if($p.ExitCode -ne 0){throw "GitHub CLI installatiecode: $($p.ExitCode)"}
    $gh=FindGh;if(!$gh){throw 'GitHub CLI is geinstalleerd. Open Launch Control opnieuw als het programma nog niet gevonden wordt.'}
   }
-  if(GitHubConnected){Feedback 'GitHub is al aangemeld.';RefreshPrivate;return}
+  if(GitHubConnected){Feedback 'GitHub is al aangemeld.';RefreshPrivate;UpdateAdminRole;return}
   Msg 'Log zelf in bij GitHub in het volgende venster. Launch Control leest of bewaart geen toegangstokens. Gebruik op een gedeelde pc bij voorkeur een apart account met beperkte toegang.'
   Feedback 'GitHub-aanmelding bezig...' 'busy'
   $p=Start-Process $gh -ArgumentList 'auth login --hostname github.com --web --git-protocol https' -Wait -PassThru
@@ -206,6 +274,7 @@ function LoginPrivate{
   Feedback 'GitHub-aanmelding bevestigd.'
  }catch{Feedback $_.Exception.Message 'error';Msg $_.Exception.Message}
  RefreshPrivate
+ UpdateAdminRole
 }
 function ValidRepo($repo){return ($repo -match '^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$' -and $repo -notmatch '(^|/)\.{1,2}($|/)')}
 function SafeRepoPath($path){
@@ -244,6 +313,7 @@ function ReadPrivateCatalog($repo){
  }finally{Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue}
 }
 function ConfigurePrivate{
+ if(!(RequireAdmin)){return}
  try{
   $repo=(InputText 'Priverepository met launch-control-apps.json (eigenaar/repository). Leeg = behouden.' (GetPrivateSource)).Trim()
   if(!$repo){return}
@@ -258,6 +328,7 @@ function ConfigurePrivate{
  RefreshPrivate
 }
 function ClearPrivate{
+ if(!(RequireAdmin)){return}
  if([Windows.Forms.MessageBox]::Show('De lokale cataloguskoppeling verwijderen? Je GitHub-aanmelding blijft behouden.','Launch Control','YesNo') -eq 'Yes'){
   Remove-Item -LiteralPath $privateConfig -Force -ErrorAction SilentlyContinue
   Feedback 'Cataloguskoppeling verwijderd.';RefreshPrivate
@@ -585,23 +656,26 @@ function SwitchButton($parent,$text,$x,$y,$w,$h,$action){
 $pages=[ordered]@{}
 $nav=@{}
 $iNav=0
-foreach($id in @('apps','services','links','files')){
+foreach($id in @('apps','services','links','files','admin')){
  $page=New-Object Windows.Forms.Panel
  $page.SetBounds(20,141,795,383);$page.Anchor='Top,Bottom,Left,Right';$page.AutoScroll=$true;$page.BackColor=$bg;$page.Visible=$false
  $f.Controls.Add($page);$pages[$id]=$page
- $name=switch($id){'apps'{'Launch Control'};'services'{'Achtergrondservices'};'links'{'Koppelingen'};'files'{'WP-bestanden'}}
+ $name=switch($id){'apps'{'Launch Control'};'services'{'Achtergrondservices'};'links'{'Koppelingen'};'files'{'WP-bestanden'};'admin'{'Beheer'}}
  $btn=Button $header $name (20+195*$iNav) 105 185 30 {param($sender,$event)ShowPage ([string]$sender.Tag)}
  $btn.Tag=$id;$nav[$id]=$btn;$iNav++
 }
 function LayoutTopMenu{
- $gap=8;$left=20;$width=[int][Math]::Floor(($header.ClientSize.Width-40-3*$gap)/4)
+ $gap=8;$left=20;$keys=@($pages.Keys|Where-Object {$_ -ne 'admin' -or $script:adminAllowed})
+ $width=[int][Math]::Floor(($header.ClientSize.Width-40-($keys.Count-1)*$gap)/$keys.Count)
+ $nav['admin'].Visible=$script:adminAllowed
  $i=0
- foreach($k in $pages.Keys){$nav[$k].SetBounds(($left+$i*($width+$gap)),105,$width,30);$i++}
+ foreach($k in $keys){$nav[$k].SetBounds(($left+$i*($width+$gap)),105,$width,30);$i++}
 }
 $header.Add_Resize({LayoutTopMenu})
 LayoutTopMenu
 $script:pageId='apps'
 function ShowPage($id){
+ if($id -eq 'admin' -and !(RequireAdmin)){return}
  $script:pageId=$id
  foreach($k in $pages.Keys){$pages[$k].Visible=($k -eq $id);$nav[$k].BackColor=if($k -eq $id){$gold}else{[Drawing.ColorTranslator]::FromHtml('#59472D')};$nav[$k].ForeColor=if($k -eq $id){$bg}else{$white}}
  if($id -eq 'services'){RefreshBg}
@@ -771,9 +845,32 @@ $privatePanel.SetBounds(5,278,765,105);$privatePanel.BackColor=$panel;$pages.lin
 [void](Label $privatePanel 'Prive-GitHub | appcatalogus' 12 7 725 26 14)
 $privateState=Label $privatePanel '' 12 34 725 24 9
 [void](Button $privatePanel 'GitHub aanmelden' 12 65 175 30 {LoginPrivate})
-[void](Button $privatePanel 'Appbron instellen' 196 65 175 30 {ConfigurePrivate})
-[void](Button $privatePanel 'Status controleren' 380 65 175 30 {RefreshPrivate})
-[void](Button $privatePanel 'Bron ontkoppelen' 564 65 187 30 {ClearPrivate})
+[void](Button $privatePanel 'Status controleren' 196 65 175 30 {RefreshPrivate;UpdateAdminRole})
+[void](Button $privatePanel 'Verbetering voorstellen' 380 65 175 30 {NewImprovement})
+[void](Button $privatePanel 'Mijn naam instellen' 564 65 187 30 {
+ try{
+  $profileFile=Join-Path $local 'change-archive.json'
+  $profile=if(Test-Path -LiteralPath $profileFile){Get-Content -LiteralPath $profileFile -Raw -Encoding UTF8|ConvertFrom-Json}else{[pscustomobject]@{enabled=$true;repository=$adminRepo}}
+  $name=(InputText 'Dezelfde naam of initialen als bij Snelle teksten; dit geeft geen beheerrechten.' ([string]$profile.profileName)).Trim()
+  if(!$name){return}
+  if($name -notmatch "^[\p{L}\p{M}][\p{L}\p{M} .'-]{0,59}$"){throw 'Gebruik een naam of initialen.'}
+  $profile|Add-Member -NotePropertyName profileName -NotePropertyValue $name -Force
+  New-Item -ItemType Directory -Path $local -Force|Out-Null
+  $profile|ConvertTo-Json -Depth 4|Set-Content -LiteralPath ($profileFile+'.tmp') -Encoding UTF8
+  Move-Item -LiteralPath ($profileFile+'.tmp') -Destination $profileFile -Force
+  Feedback 'Naam opgeslagen voor registratie, zonder beheerrechten.'
+ }catch{Feedback $_.Exception.Message 'error';Msg $_.Exception.Message}
+})
+$adminPanel=New-Object Windows.Forms.Panel
+$adminPanel.SetBounds(5,5,765,240);$adminPanel.BackColor=$panel;$pages.admin.Controls.Add($adminPanel)
+[void](Label $adminPanel 'Beheer | geautoriseerd GitHub-account' 12 10 725 28 15)
+[void](Label $adminPanel 'Centraal archief en beoordeling - uitsluitend voor beheerders.' 12 44 725 28 10)
+[void](Button $adminPanel 'Wijzigingenregister' 12 82 230 36 {OpenAdminArchive})
+[void](Button $adminPanel 'Appbron instellen' 255 82 230 36 {ConfigurePrivate})
+[void](Button $adminPanel 'Bron ontkoppelen' 498 82 230 36 {ClearPrivate})
+[void](Button $adminPanel 'Lokale voorstellen' 12 130 230 36 {if(RequireAdmin){$p=Join-Path $local 'LocalChanges\proposals';if(Test-Path -LiteralPath $p){Start-Process explorer.exe -ArgumentList ('"'+$p+'"')}else{Msg 'Nog geen lokale voorstellen.'}}})
+[void](Button $adminPanel 'Officiele versies' 255 130 230 36 {if(RequireAdmin){Start-Process ('https://github.com/'+$adminOwner+'/Launch-Control')}})
+[void](Label $adminPanel 'Publiceren en goedkeuren gebeurt in GitHub; geen automatische samenvoeging.' 12 182 725 30 9)
 function RefreshPrivate{
  $repo=GetPrivateSource
  $state=if(!(FindGh)){'GitHub CLI nog niet geinstalleerd'}elseif($VisualTest){'GitHub CLI beschikbaar'}elseif(GitHubConnected){'Aangemeld bij GitHub'}else{'Niet aangemeld'}
@@ -866,7 +963,7 @@ function LayoutAppCards{
   if($need -gt $appPage.ClientSize.Height){$appPage.AutoScroll=$true;$cols=[Math]::Max(1,[Math]::Min(3,[int][Math]::Floor(($appPage.ClientSize.Width-27)/390)))}
   $i=0
   foreach($key in $items){$c=$cards[$key].panel;$pos=$appPage.AutoScrollPosition;$c.Location=New-Object Drawing.Point([int](5+($i%$cols)*390+$pos.X),[int]([Math]::Floor($i/$cols)*139+$pos.Y));$i++}
-  foreach($id in @('services','links','files')){
+  foreach($id in @('services','links','files','admin')){
    $page=$pages[$id];$needW=0;$needH=0
    foreach($c in $page.Controls){$needW=[Math]::Max($needW,$c.Right-$page.AutoScrollPosition.X+5);$needH=[Math]::Max($needH,$c.Bottom-$page.AutoScrollPosition.Y+5)}
    $page.AutoScroll=($needW -gt $page.ClientSize.Width -or $needH -gt $page.ClientSize.Height)
@@ -886,13 +983,22 @@ function FitLC{
 }
 $pages.apps.Add_Resize({LayoutAppCards})
 Refresh
+UpdateAdminRole
 ShowPage 'apps'
 FitLC
-if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();foreach($page in $pages.Keys){$nav[$page].PerformClick();[Windows.Forms.Application]::DoEvents();if($script:pageId -ne $page -or !$pages[$page].Visible -or $nav[$page].Parent -ne $header){throw "Menutest mislukt: $page"}};if(!(ValidRepo 'sample/private-apps') -or (ValidRepo '../apps')){throw 'Repo validatie mislukt'}
+if($VisualTest){$f.Show();[Windows.Forms.Application]::DoEvents();foreach($page in @($pages.Keys|Where-Object {$_ -ne 'admin'})){$nav[$page].PerformClick();[Windows.Forms.Application]::DoEvents();if($script:pageId -ne $page -or !$pages[$page].Visible -or $nav[$page].Parent -ne $header){throw "Menutest mislukt: $page"}};if(!(ValidRepo 'sample/private-apps') -or (ValidRepo '../apps')){throw 'Repo validatie mislukt'}
 if((SafeRepoPath 'dir/test file.zip') -ne 'dir/test%20file.zip'){throw 'Pad encoding mislukt'}
 $rejected=$false;try{[void](SafeRepoPath '../bad.zip')}catch{$rejected=$true}
 if(!$rejected){throw 'Padcontrole mislukt'}
 $nav['links'].PerformClick();if(!$privatePanel.Visible){throw 'Prive appbron niet zichtbaar'}
+if($nav['admin'].Visible -or $pages.admin.Visible -or $script:adminAllowed){throw 'Medewerker ziet beheer'}
+$testDetails=[pscustomobject]@{private=$true;permissions=[pscustomobject]@{admin=$true};full_name=$adminRepo}
+if(!(TestAdminGrant $adminOwner $testDetails) -or (TestAdminGrant 'employee' $testDetails)){throw 'Rolcontrole mislukt'}
+$testDetails.permissions.admin=$false
+if(TestAdminGrant $adminOwner $testDetails){throw 'Beheer zonder rechten'}
+$testDetails.permissions.admin=$true;$testDetails.private=$false
+if(TestAdminGrant $adminOwner $testDetails){throw 'Publiek archief als beheerbron'}
+Write-Output 'ROLE_TEST_OK'
 $nav['apps'].PerformClick();$refreshTop.PerformClick();
 if(!$cards['dashboard'].open.Enabled){throw 'Dashboard installatieknop niet beschikbaar'}
 if($f.FormBorderStyle -ne 'None'){throw 'Eigen titelbalk ontbreekt'}
@@ -920,6 +1026,7 @@ $tray=New-Object Windows.Forms.NotifyIcon
 $tray.Icon=$lcIcon;$tray.Text='Launch Control TEST'
 $menu=New-Object Windows.Forms.ContextMenuStrip
 function ShowLC{
+ UpdateAdminRole
  $f.Show();if($f.WindowState -eq 'Minimized'){$f.WindowState='Normal'};FitLC;$f.TopMost=$true;$f.Activate();$f.TopMost=$false
 }
 [void]$menu.Items.Add('Launch Control openen',$null,{ShowLC})

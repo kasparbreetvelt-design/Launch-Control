@@ -9,3 +9,7 @@ Before a version update, Start.ps1 snapshots the outgoing LaunchControl.ps1 and 
 
 
 New change records (schema 2) include the computer name, registration timestamp with timezone, and the optional explicitly configured profile name. The timestamp is the capture time, not the historical edit time, and the profile name is not verified authorship. `Start.ps1 -ArchiveProfile` allows the employee to enter the same name or initials as used for quick texts. Existing schema 1 records remain supported; no retroactive name attribution. The Excel register is separate; automatic import is not yet installed.
+
+
+## Medewerker / Beheer (2026.12.09.7)
+The normal role is employee. The Beheer tab is exposed only when GitHub CLI confirms the authorized account and admin permissions on the separate private administration repository; access is checked again for privileged actions. The entered employee name never grants access. GitHub enforces repository access independently of the launcher; use the administration account only in its own protected Windows session, not on a shared employee account. The separate private archive is not the employee app catalog. Employees can create local suggestions and source change reports without repository write access. The administrator must collect these local reports or use a future authorized submission service; direct employee uploads are disabled. The admin archive is accessible only according to actual GitHub permissions. No automatic publication or Excel import is included yet.
