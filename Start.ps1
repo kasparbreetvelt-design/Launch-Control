@@ -1,4 +1,4 @@
-﻿param([ValidateSet('stable','test')][string]$Channel='stable',[switch]$NoUpdate,[switch]$SelfTest,[switch]$ArchiveSelfTest)
+﻿param([ValidateSet('stable','test')][string]$Channel='stable',[switch]$NoUpdate,[switch]$SelfTest,[switch]$ArchiveSelfTest,[switch]$ArchiveProfile)
 $ErrorActionPreference='Stop'
 $log=Join-Path $env:LOCALAPPDATA 'LaunchControl\startup.log'
 New-Item -ItemType Directory -Force (Split-Path $log)|Out-Null
@@ -43,6 +43,30 @@ function TestArchivePatch($patch){
  # This is not a guarantee of secret detection; upload also requires explicit local opt-in.
  return ($patch.Length -le 65536 -and $patch -notmatch '(?im)(?:[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}|(?:[A-Z]:\\|\\\\)[^\r\n]+|gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]+|-----BEGIN [^-]+PRIVATE KEY-----|(?:password|passwd|secret|token|api[_-]?key|authorization|credential)\s*[:=]\s*["''][^"''\r\n]+|https?://[^/\s]+:[^@\s]+@|(?:Bearer|Basic)\s+[A-Za-z0-9+/=_-]{12,})')
 }
+function GetArchiveIdentity{
+ $name='';$pc=[string]$env:COMPUTERNAME
+ if($pc -notmatch '^[A-Za-z0-9_-]{1,63}$'){$pc=''}
+ try{
+  if(Test-Path -LiteralPath $archiveConfig){
+   $cfg=Get-Content -LiteralPath $archiveConfig -Raw -Encoding UTF8|ConvertFrom-Json
+   $candidate=([string]$cfg.profileName).Trim()
+   if($candidate -match "^[\p{L}\p{M}][\p{L}\p{M} .'-]{0,59}$"){$name=$candidate}
+  }
+ }catch{}
+ return @{pc=$pc;profileName=$name;registeredAt=[DateTimeOffset]::Now.ToString('o')}
+}
+if($ArchiveProfile){
+ Add-Type -AssemblyName Microsoft.VisualBasic
+ if(!(Test-Path -LiteralPath $archiveConfig)){throw 'Configureer eerst het privearchief.'}
+ $cfg=Get-Content -LiteralPath $archiveConfig -Raw -Encoding UTF8|ConvertFrom-Json
+ $name=[Microsoft.VisualBasic.Interaction]::InputBox('Gebruik dezelfde naam of initialen als bij de installatie en snelle teksten.','Launch Control - Wijzigingenregister',[string]$cfg.profileName).Trim()
+ if(!$name){return}
+ if($name -notmatch "^[\p{L}\p{M}][\p{L}\p{M} .'-]{0,59}$"){throw 'Gebruik een naam of initialen, geen e-mailadres of andere gegevens.'}
+ $cfg|Add-Member -NotePropertyName profileName -NotePropertyValue $name -Force
+ [IO.File]::WriteAllText($archiveConfig+'.tmp',($cfg|ConvertTo-Json -Depth 4),$utf8)
+ Move-Item -LiteralPath ($archiveConfig+'.tmp') -Destination $archiveConfig -Force
+ 'ARCHIVE_PROFILE_SAVED';return
+}
 function CompareArchiveSource($dir){
  $git=FindArchiveCommand 'git.exe'
  if(!$git){throw 'Git ontbreekt; bronback-up blijft lokaal'}
@@ -74,7 +98,8 @@ function SaveArchiveSource($oldVersion,$oldFile,$newVersion){
   if(!(TestArchivePatch $patch)){$meta.state='review-local';ArchiveNote 'Mogelijk gevoelige wijziging; alleen lokaal bewaren';return}
   $pending=Join-Path $archiveRoot 'pending';New-Item -ItemType Directory $pending -Force|Out-Null
   $patchHash=(Get-FileHash -LiteralPath (Join-Path $dir 'changes.patch') -Algorithm SHA256).Hash.ToLowerInvariant()
-  $entry=[ordered]@{schema=1;from=$oldVersion;to=$newVersion;originalSha256=$meta.originalSha256;localSha256=$meta.localSha256;patchSha256=$patchHash;patch=$patch}
+  $identity=GetArchiveIdentity
+  $entry=[ordered]@{schema=2;from=$oldVersion;to=$newVersion;originalSha256=$meta.originalSha256;localSha256=$meta.localSha256;patchSha256=$patchHash;patch=$patch;pc=$identity.pc;profileName=$identity.profileName;registeredAt=$identity.registeredAt}
   $queueName=$oldVersion+'-'+$newVersion+'-'+$patchHash+'.json'
   $queuePath=Join-Path $pending $queueName
   [IO.File]::WriteAllText($queuePath,($entry|ConvertTo-Json -Depth 4),$utf8)
@@ -103,6 +128,12 @@ function SendArchiveQueue{
   foreach($v in @($entry.from,$entry.to)){if($v -notmatch '^\d{4}\.\d{2}\.\d{2}\.\d+$'){return}}
   foreach($v in @($entry.originalSha256,$entry.localSha256,$entry.patchSha256)){if($v -notmatch '^[a-fA-F0-9]{64}$'){return}}
   $record=[ordered]@{schema=1;from=$entry.from;to=$entry.to;originalSha256=$entry.originalSha256;localSha256=$entry.localSha256;patchSha256=$entry.patchSha256;patch=$entry.patch}
+  if($entry.schema -eq 2){
+   $record.schema=2
+   $record.pc=if($entry.pc -match '^[A-Za-z0-9_-]{1,63}$'){[string]$entry.pc}else{''}
+   $record.profileName=if($entry.profileName -match "^[\p{L}\p{M}][\p{L}\p{M} .'-]{0,59}$"){[string]$entry.profileName}else{''}
+   $record.registeredAt=if($entry.registeredAt -match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,7})?(?:Z|[+-]\d{2}:\d{2})$'){[string]$entry.registeredAt}else{''}
+  }
   $bytes=$utf8.GetBytes(($record|ConvertTo-Json -Depth 4))
   $sha=[Security.Cryptography.SHA256]::Create()
   try{$id=([BitConverter]::ToString($sha.ComputeHash($bytes))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
@@ -134,6 +165,8 @@ if($ArchiveSelfTest){
   if(!(TestArchivePatch $p) -or (TestArchivePatch '+token="example-secret"') -or (TestArchivePatch '+person@example.invalid')){throw 'Privacy guard test failed'}
   Copy-Item (Join-Path $dir 'original\LaunchControl.ps1') (Join-Path $dir 'local\LaunchControl.ps1') -Force
   if(CompareArchiveSource $dir){throw 'Identical source test failed'}
+  $identity=GetArchiveIdentity
+  if(!$identity.registeredAt -or ($identity.pc -and $identity.pc -notmatch '^[A-Za-z0-9_-]{1,63}$')){throw 'Identity test failed'}
   'ARCHIVE_SELFTEST_OK';return
  }finally{Remove-Item -LiteralPath $dir -Recurse -Force}
 }
