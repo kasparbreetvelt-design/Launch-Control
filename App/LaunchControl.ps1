@@ -116,7 +116,7 @@ public static class LCIdle {
 }
 
 $cfgFile=Join-Path $local 'modules.json'
-$version='2026.12.09.7'
+$version='2026.12.10.1'
 $definitions=[ordered]@{
  dashboard=@{Name='Dashboard';Kind='extension'}
  extension=@{Name='Chrome-extensie';Kind='extension'}
@@ -185,7 +185,7 @@ function FindGh{
 }
 function GitHubConnected{
  $ErrorActionPreference='Continue';$gh=FindGh;if(!$gh){return $false}
- try{& $gh auth status --hostname github.com 2>$null|Out-Null;return ($LASTEXITCODE -eq 0)}catch{return $false}
+ try{$who=ReadRoleApi 'user';return (![string]::IsNullOrWhiteSpace([string]$who.login))}catch{return $false}
 }
 # Admin authorization uses the authenticated GitHub account and server permissions,
 # not the employee display name or a locally editable role setting.
@@ -266,7 +266,10 @@ function LoginPrivate{
    if($p.ExitCode -ne 0){throw "GitHub CLI installatiecode: $($p.ExitCode)"}
    $gh=FindGh;if(!$gh){throw 'GitHub CLI is geinstalleerd. Open Launch Control opnieuw als het programma nog niet gevonden wordt.'}
   }
-  if(GitHubConnected){Feedback 'GitHub is al aangemeld.';RefreshPrivate;UpdateAdminRole;return}
+  if(GitHubConnected){
+   $who=ReadRoleApi 'user'
+   if([Windows.Forms.MessageBox]::Show(('Aangemeld als '+$who.login+'. Wil je opnieuw aanmelden met een ander account of nieuwe rechten?'),'Launch Control','YesNo') -ne 'Yes'){Feedback 'GitHub is aangemeld.';RefreshPrivate;UpdateAdminRole;return}
+  }
   Msg 'Log zelf in bij GitHub in het volgende venster. Launch Control leest of bewaart geen toegangstokens. Gebruik op een gedeelde pc bij voorkeur een apart account met beperkte toegang.'
   Feedback 'GitHub-aanmelding bezig...' 'busy'
   $p=Start-Process $gh -ArgumentList 'auth login --hostname github.com --web --git-protocol https' -Wait -PassThru
@@ -299,7 +302,11 @@ function GetGitHubFile($repo,$path,$ref,$output){
   $copy=$p.StandardOutput.BaseStream.CopyToAsync($fs)
   if(!$p.WaitForExit(180000)){try{$p.Kill()}catch{};throw 'GitHub-download duurde te lang.'}
   $copy.GetAwaiter().GetResult()
-  if($p.ExitCode -ne 0){throw 'GitHub-bestand niet beschikbaar. Controleer aanmelding en repositoryrechten.'}
+  if($p.ExitCode -ne 0){
+   $detail=$err.GetAwaiter().GetResult()
+   $status=if($detail -match '(?i)HTTP\s+401'){'401: aanmelding verlopen of ongeldig. Meld opnieuw aan bij Koppelingen.'}elseif($detail -match '(?i)HTTP\s+403'){'403: account of token heeft onvoldoende rechten, of GitHub beperkt de aanvraag.'}elseif($detail -match '(?i)HTTP\s+404'){'404: bestand niet gevonden of account heeft geen toegang tot deze priverepository.'}elseif($detail -match '(?i)HTTP\s+(\d{3})'){'HTTP '+$Matches[1]}else{'Download mislukt; controleer de verbinding en actieve GitHub-aanmelding.'}
+   throw ('GitHub: '+$repo+'/'+$path+' - '+$status)
+  }
  }finally{if($fs){$fs.Dispose()};$p.Dispose()}
 }
 function ReadPrivateCatalog($repo){
@@ -342,19 +349,9 @@ function LocalPackagePath($root,$relative){
  return $full
 }
 function FindDashboardCatalog{
- $gh=FindGh
- $ErrorActionPreference='Continue'
- $repos=& $gh repo list --limit 100 --json nameWithOwner,isPrivate 2>$null
- if($LASTEXITCODE -ne 0){throw 'Prive-repositories konden niet worden opgehaald.'}
- $matches=@()
- foreach($item in @((($repos -join [Environment]::NewLine)|ConvertFrom-Json)|Where-Object {$_.isPrivate})){
-  $name=[string]$item.nameWithOwner
-  if(!(ValidRepo $name)){continue}
-  try{$cat=ReadPrivateCatalog $name;if(@($cat.apps|Where-Object {$_.id -eq 'dashboard'}).Count -eq 1){$matches+= $name}}catch{}
- }
- if($matches.Count -ne 1){throw 'Geen unieke prive-appcatalogus met Dashboard gevonden. Controleer GitHub-toegang of stel de appbron in bij Koppelingen.'}
- $repo=$matches[0]
- if([Windows.Forms.MessageBox]::Show(('Dashboard-appbron koppelen? '+$repo),'Launch Control','YesNo') -ne 'Yes'){return ''}
+ $repo='kasparbreetvelt-design/Diverse-Apps-scripts'
+ $cat=ReadPrivateCatalog $repo
+ if(@($cat.apps|Where-Object {$_.id -eq 'dashboard'}).Count -ne 1){throw 'Dashboard ontbreekt in de centrale appcatalogus.'}
  New-Item -ItemType Directory $local -Force|Out-Null
  @{repository=$repo}|ConvertTo-Json|Set-Content "$privateConfig.tmp" -Encoding UTF8
  Move-Item "$privateConfig.tmp" $privateConfig -Force
@@ -368,8 +365,17 @@ function TryPrivateSetup($key){
  if(!$repo){return 'none'}
  if($definitions[$key].Kind -notin @('application','extension')){return 'none'}
  Feedback 'Prive-appcatalogus ophalen...' 'busy'
- $cat=ReadPrivateCatalog $repo
+ try{$cat=ReadPrivateCatalog $repo}catch{
+  if($key -ne 'dashboard' -or $repo -eq 'kasparbreetvelt-design/Diverse-Apps-scripts'){throw}
+  $repo=FindDashboardCatalog
+  $cat=ReadPrivateCatalog $repo
+ }
  $entries=@($cat.apps|Where-Object {$_.id -eq $key})
+ if($key -eq 'dashboard' -and $entries.Count -eq 0 -and $repo -ne 'kasparbreetvelt-design/Diverse-Apps-scripts'){
+  $repo=FindDashboardCatalog
+  $cat=ReadPrivateCatalog $repo
+  $entries=@($cat.apps|Where-Object {$_.id -eq $key})
+ }
  if($entries.Count -eq 0){if($key -eq 'dashboard'){throw 'Dashboard ontbreekt in gekoppelde appcatalogus. Controleer de appbron bij Koppelingen.'};return 'none'}
  if($entries.Count -ne 1){throw 'Appcatalogus bevat meerdere versies voor dit onderdeel.'}
  $a=$entries[0]
@@ -396,6 +402,8 @@ function TryPrivateSetup($key){
   $folder=LocalPackagePath $root ([string]$a.entry)
   if(!(Test-Path -LiteralPath (Join-Path $folder 'manifest.json') -PathType Leaf)){throw 'Chrome-manifest ontbreekt.'}
   $cfg[$key].target=$folder
+  $chrome=@("$env:ProgramFiles\Google\Chrome\Application\chrome.exe","$([Environment]::GetEnvironmentVariable('ProgramFiles(x86)'))\Google\Chrome\Application\chrome.exe","$env:LOCALAPPDATA\Google\Chrome\Application\chrome.exe")|Where-Object {Test-Path $_}|Select-Object -First 1
+  if($chrome){Start-Process $chrome 'chrome://extensions/'}
   Msg ('Pakket gecontroleerd en uitgepakt. Open chrome://extensions en kies ontwikkelaarsmodus, Uitgepakte extensie laden: '+$folder)
   return 'done'
  }
