@@ -1,6 +1,6 @@
 ﻿# Launch Control voor Windows
 
-[LaunchControl-Setup-2026.12.16.1.exe](https://github.com/kasparbreetvelt-design/Launch-Control/raw/refs/heads/main/installer/LaunchControl-Setup-2026.12.16.1.exe)
+[LaunchControl-Setup-2026.12.16.2.exe](https://github.com/kasparbreetvelt-design/Launch-Control/raw/refs/heads/main/installer/LaunchControl-Setup-2026.12.16.2.exe)
 
 De Nederlandstalige setup bevat Launch Control 2026.12.10.1 (test). Het bestand is niet digitaal ondertekend.
 
@@ -10,7 +10,7 @@ De controle gebruikt Launch Control-instellingen, bekende startbestanden en besc
 
 ## Zelf bouwen
 
-Voer in installer eerst Build.ps1 uit met Windows PowerShell 5.1 en compileer daarna Setup.iss met Inno Setup 6.7.3. De gegenereerde Appbeheer.ps1 bevat de modulefuncties uit de meegeleverde versie. Gebruik de parameters Check en PrivateCheck voor de lokale interfacetests met gesimuleerde catalogus.
+Voer in installer eerst Build.ps1 uit met Windows PowerShell 5.1 en compileer daarna Setup.iss met Inno Setup 6.7.3. De gegenereerde Appbeheer.ps1 bevat de modulefuncties uit de meegeleverde versie. Gebruik de parameters Check en PrivateCheck om de lokale lijst en een gesimuleerde privélijst te testen.
 
 ## Eerdere scriptinstallatie
 # Launch Control – public test build 2026.12.08.2
@@ -28,4 +28,5 @@ New change records (schema 2) include the computer name, registration timestamp 
 
 ## Medewerker / Beheer (2026.12.09.7)
 The normal role is employee. The Beheer tab is exposed only when GitHub CLI confirms the authorized account and admin permissions on the separate private administration repository; access is checked again for privileged actions. The entered employee name never grants access. GitHub enforces repository access independently of the launcher; use the administration account only in its own protected Windows session, not on a shared employee account. The separate private archive is not the employee app catalog. Employees can create local suggestions and source change reports without repository write access. The administrator must collect these local reports or use a future authorized submission service; direct employee uploads are disabled. The admin archive is accessible only according to actual GitHub permissions. No automatic publication or Excel import is included yet.
+
 
