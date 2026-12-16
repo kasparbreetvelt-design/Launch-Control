@@ -5,7 +5,7 @@ AppId=KasparTown.LaunchControl.Test
 AppName=Launch Control (Test)
 AppPublisher=KasparTown
 AppVersion={#Ver}
-VersionInfoVersion=2026.12.16.3
+VersionInfoVersion=2026.12.16.4
 DefaultDirName={localappdata}\LaunchControl\Launcher
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -17,7 +17,7 @@ DisableWelcomePage=no
 SetupIconFile=lc.ico
 UninstallDisplayIcon={app}\lc.ico
 OutputDir=Output
-OutputBaseFilename=LaunchControl-Setup-2026.12.16.3
+OutputBaseFilename=LaunchControl-Setup-2026.12.16.4
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=no
@@ -42,13 +42,14 @@ Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile
 Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "{#Args}"; WorkingDir: "{app}"; Description: "Launch Control openen"; Flags: nowait postinstall skipifsilent runhidden
 [Code]
 var
+ ZipPage: TInputDirWizardPage;
  Offer, Apps: TWizardPage;
  LocalChoice, Extra: TNewRadioButton;
  Info, Note: TNewStaticText;
- Checks: array[0..12] of TNewCheckBox;
- Actions: array[0..12] of TNewComboBox;
- States, Updates: array[0..12] of TNewStaticText;
- Keys: array[0..12] of String;
+ Checks: array[0..13] of TNewCheckBox;
+ Actions: array[0..13] of TNewComboBox;
+ States, Updates: array[0..13] of TNewStaticText;
+ Keys: array[0..13] of String;
  Count: Integer;
  Loaded, PrivateList, Extracted: Boolean;
 
@@ -90,7 +91,7 @@ begin
  W := Offer.SurfaceWidth;
  Txt(Offer,0,0,W,ScaleY(24),'Launch Control (Test)     |     Versie in deze installer: {#Ver}').Font.Style := [fsBold];
  Info := Txt(Offer,0,ScaleY(31),W,ScaleY(60),'');
- Txt(Offer,0,ScaleY(100),W,ScaleY(24),'Ook openbaar: Fotoverkleiner en Caps Lock-helper').Font.Style := [fsBold];
+ Txt(Offer,0,ScaleY(100),W,ScaleY(24),'Ook openbaar: Fotoverkleiner, Caps Lock-helper en ZIP-uitpakker').Font.Style := [fsBold];
  LocalChoice := Choice(ScaleY(130),'Openbare en lokale onderdelen bekijken zonder account');
  LocalChoice.Checked := True;
  Extra := Choice(ScaleY(160),'Meer apps via GitHub bekijken (aanmelden indien nodig)');
@@ -101,14 +102,18 @@ begin
  Btn.Caption := 'Verwijderen via Windows...';
  Btn.OnClick := @RemoveClick;
  Apps := CreateCustomPage(Offer.ID,'Apps en koppelingen','Vink alleen aan wat je wilt wijzigen. Kies de gewenste actie per onderdeel.');
+ ZipPage := CreateInputDirPage(Apps.ID,'ZIP-uitpakker','Kies een aparte, lege map voor binnenkomende ZIP-bestanden.',
+  'Launch Control controleert de map elke 10 seconden. Uitgepakte bestanden komen in de submap Uitgepakt. De oorspronkelijke ZIP-bestanden worden verplaatst naar ZIP-archief.',False,'');
+ ZipPage.Add('Map voor ZIP-bestanden:');
+ ZipPage.Values[0] := ExpandConstant('{userdocs}\Launch Control\ZIP-inbox');
  W := Apps.SurfaceWidth;
  A := W*27 div 100; B := W*52 div 100; C := W*73 div 100;
- H := (Apps.SurfaceHeight-ScaleY(78)) div 13;
+ H := (Apps.SurfaceHeight-ScaleY(78)) div 14;
  Txt(Apps,0,0,A,ScaleY(22),'Onderdeel').Font.Style := [fsBold];
  Txt(Apps,A,0,B-A,ScaleY(22),'Op deze pc').Font.Style := [fsBold];
  Txt(Apps,B,0,C-B,ScaleY(22),'Update').Font.Style := [fsBold];
  Txt(Apps,C,0,W-C,ScaleY(22),'Actie').Font.Style := [fsBold];
- for I := 0 to 12 do begin
+ for I := 0 to 13 do begin
   Y := ScaleY(24)+I*H;
   Checks[I] := TNewCheckBox.Create(Apps);
   Checks[I].Parent := Apps.Surface;
@@ -145,9 +150,9 @@ begin
  if Extra.Checked then M := 'Private' else M := 'Local';
  if not RunManager(M) then exit;
  F := ExpandConstant('{tmp}\apps.ini');
- Count := GetIniInt('list','count',0,0,13,F);
+ Count := GetIniInt('list','count',0,0,14,F);
  if Count=0 then exit;
- for I := 0 to 12 do begin
+ for I := 0 to 13 do begin
   Checks[I].Visible := I<Count;
   States[I].Visible := I<Count;
   Updates[I].Visible := I<Count;
@@ -174,11 +179,48 @@ begin
  Result := True;
 end;
 
+function ShouldSkipPage(PageID: Integer): Boolean;
+var I: Integer;
+begin
+ Result := PageID=ZipPage.ID;
+ if Result then for I := 0 to Count-1 do
+  if (Keys[I]='zip') and Checks[I].Checked then
+   Result := (Actions[I].Text<>'Inschakelen') and (Actions[I].Text<>'Map wijzigen');
+end;
+
+function SaveZipFolder: Boolean;
+var Path: String; Lines: TArrayOfString; Rec: TFindRec;
+begin
+ Result := False;
+ Path := Trim(ZipPage.Values[0]);
+ if (Path<>'') and not DirExists(Path) then ForceDirectories(Path);
+ if (Path='') or not DirExists(Path) then begin
+  MsgBox('Maak een lege map met Bladeren of kies een bestaande lege map.',mbError,MB_OK);
+  exit;
+ end;
+ if FindFirst(AddBackslash(Path)+'*',Rec) then begin
+  try
+   repeat
+    if (Rec.Name<>'.') and (Rec.Name<>'..') then begin
+     MsgBox('Kies een lege map om te voorkomen dat bestaande bestanden worden verwerkt.',mbInformation,MB_OK);
+     exit;
+    end;
+   until not FindNext(Rec);
+  finally
+   FindClose(Rec);
+  end;
+ end;
+ SetArrayLength(Lines,1);
+ Lines[0] := Path;
+ Result := SaveStringsToUTF8File(ExpandConstant('{tmp}\zip-folder.txt'),Lines,False);
+end;
+
 function NextButtonClick(CurPageID: Integer): Boolean;
 var F,S,Old: String; I: Integer; Any: Boolean;
 begin
  Result := True;
  if WizardSilent then exit;
+ if CurPageID=ZipPage.ID then begin Result := SaveZipFolder; exit; end;
  if (CurPageID<>wpWelcome) and (CurPageID<>Offer.ID) and (CurPageID<>Apps.ID) then exit;
  Old := WizardForm.NextButton.Caption;
  WizardForm.NextButton.Enabled := False;
@@ -247,6 +289,8 @@ begin
    Restore('lc.ico');
  end;
 end;
+
+
 
 
 

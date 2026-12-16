@@ -1,10 +1,10 @@
 ﻿# Launch Control voor Windows
 
-[LaunchControl-Setup-2026.12.16.3.exe](https://github.com/kasparbreetvelt-design/Launch-Control/raw/refs/heads/main/installer/LaunchControl-Setup-2026.12.16.3.exe)
+[LaunchControl-Setup-2026.12.16.4.exe](https://github.com/kasparbreetvelt-design/Launch-Control/raw/refs/heads/main/installer/LaunchControl-Setup-2026.12.16.4.exe)
 
 De Nederlandstalige setup bevat Launch Control 2026.12.10.1 (test). Het bestand is niet digitaal ondertekend.
 
-De Fotoverkleiner en de ingebouwde Caps Lock-helper zijn optioneel en werken zonder GitHub-account. De helper schakelt Caps Lock uit na tien seconden inactiviteit terwijl Launch Control draait. Een actieve Multitool blijft behouden. Dashboard vereist toegang tot de privécatalogus.
+De Fotoverkleiner, de ZIP-uitpakker en de Caps Lock-helper zijn optioneel en werken zonder GitHub-account. Kies voor de ZIP-uitpakker een lege map. Terwijl Launch Control draait komen uitgepakte bestanden in Uitgepakt en de oorspronkelijke ZIP-bestanden in ZIP-archief. De Caps Lock-helper schakelt Caps Lock uit na tien seconden inactiviteit terwijl Launch Control draait. Een actieve Multitool blijft behouden. Dashboard vereist toegang tot de privécatalogus.
 
 Sluit Launch Control ook via het systeemvak. Kies na het openbare aanbod voor lokale opties of meld je aan bij GitHub voor extra pakketten. De toegang hangt af van je rechten. Vink alleen de gewenste acties aan. Setup installeert of herstelt de basis en voert daarna de gekozen acties uit.
 
@@ -30,6 +30,7 @@ New change records (schema 2) include the computer name, registration timestamp 
 
 ## Medewerker / Beheer (2026.12.09.7)
 The normal role is employee. The Beheer tab is exposed only when GitHub CLI confirms the authorized account and admin permissions on the separate private administration repository; access is checked again for privileged actions. The entered employee name never grants access. GitHub enforces repository access independently of the launcher; use the administration account only in its own protected Windows session, not on a shared employee account. The separate private archive is not the employee app catalog. Employees can create local suggestions and source change reports without repository write access. The administrator must collect these local reports or use a future authorized submission service; direct employee uploads are disabled. The admin archive is accessible only according to actual GitHub permissions. No automatic publication or Excel import is included yet.
+
 
 
 

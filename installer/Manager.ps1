@@ -42,6 +42,9 @@ function Inventory{
  $state=if($legacy){'Multitool aanwezig'}elseif($v.capsEnabled){'Ingeschakeld'}else{'Uitgeschakeld'}
  $opt=if($legacy){'Behouden'}elseif($v.capsEnabled){'Uitschakelen'}else{'Inschakelen'}
  [pscustomobject]@{key='caps';name='Caps Lock-helper';state=$state;update='Ingebouwd';options=@($opt);found=''}
+ $zipState=if($legacy){'Multitool aanwezig'}elseif($v.zipEnabled){'Ingeschakeld'}else{'Uitgeschakeld'}
+ $zipActions=if($legacy){'Behouden'}elseif($v.zipEnabled){'Uitschakelen','Map wijzigen'}else{'Inschakelen'}
+ [pscustomobject]@{key='zip';name='ZIP-uitpakker';state=$zipState;update='Ingebouwd';options=@($zipActions);found=''}
  foreach($k in $definitions.Keys){
   $kind=$definitions[$k].Kind
   $valid=ValidateTarget $k
@@ -67,6 +70,25 @@ function Inventory{
 }
 function ApplyLC($row,$action){
  $saved=$false;$k=$row.key
+ if($k -eq 'zip'){
+  if($action -notin $row.options){return 'Status gewijzigd, controleer opnieuw'}
+  $v=ReadBg
+  if($action -eq 'Behouden' -or $v.legacyFolder -or (LegacyRunning)){return 'Bestaande Multitool behouden'}
+  if($action -eq 'Uitschakelen'){
+   $v.zipEnabled=$false
+   SaveBg $v
+   return 'Uitgeschakeld. Bestanden blijven staan.'
+  }
+  $path=(Get-Content -LiteralPath "$PSScriptRoot\zip-folder.txt" -Raw -Encoding UTF8).Trim()
+  if(!$path -or !(Test-Path -LiteralPath $path -PathType Container)){throw 'De gekozen ZIP-map is niet beschikbaar.'}
+  $folder=Get-Item -LiteralPath $path -Force
+  if($folder.Attributes -band [IO.FileAttributes]::ReparsePoint){throw 'Kies een gewone map zonder omleiding.'}
+  if(@(Get-ChildItem -LiteralPath $path -Force).Count){throw 'De ZIP-map is niet meer leeg. Instellingen behouden.'}
+  $v.watchFolder=$folder.FullName
+  $v.zipEnabled=$true
+  SaveBg $v
+  return ('Actief na starten van Launch Control in '+$v.watchFolder)
+ }
  if($k -eq 'caps'){
   if($action -notin $row.options){return 'Status gewijzigd, controleer opnieuw'}
   $v=ReadBg
@@ -150,7 +172,7 @@ if($mode -eq 'Apply'){
 }
 $rows=@(Inventory)
 if($mode -in 'Local','Private','Check','PrivateCheck'){
- if($rows.Count -gt 13){throw 'Te veel onderdelen'}
+ if($rows.Count -gt 14){throw 'Te veel onderdelen'}
  $lines=@('[list]',"count=$($rows.Count)")
  $i=0
  foreach($r in $rows){
@@ -187,4 +209,5 @@ if($mode -in 'Local','Private','Check','PrivateCheck'){
  Msg $_.Exception.Message
  exit 1
 }
+
 
