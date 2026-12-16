@@ -5,7 +5,7 @@ AppId=KasparTown.LaunchControl.Test
 AppName=Launch Control (Test)
 AppPublisher=KasparTown
 AppVersion={#Ver}
-VersionInfoVersion=2026.12.16.2
+VersionInfoVersion=2026.12.16.3
 DefaultDirName={localappdata}\LaunchControl\Launcher
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -17,7 +17,7 @@ DisableWelcomePage=no
 SetupIconFile=lc.ico
 UninstallDisplayIcon={app}\lc.ico
 OutputDir=Output
-OutputBaseFilename=LaunchControl-Setup-2026.12.16.2
+OutputBaseFilename=LaunchControl-Setup-2026.12.16.3
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=no
@@ -29,6 +29,7 @@ WelcomeLabel2=Je installeert de testversie van KasparTown Launch Control voor je
 [Tasks]
 Name: desktopicon; Description: "Snelkoppeling op het bureaublad maken"
 [Files]
+Source: "Fotoverkleiner.ps1"; Flags: dontcopy
 Source: "Appbeheer.ps1"; Flags: dontcopy
 Source: "..\Start.ps1"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\versions\{#Ver}\LaunchControl.ps1"; DestDir: "{app}\App"; Flags: ignoreversion
@@ -44,10 +45,10 @@ var
  Offer, Apps: TWizardPage;
  LocalChoice, Extra: TNewRadioButton;
  Info, Note: TNewStaticText;
- Checks: array[0..11] of TNewCheckBox;
- Actions: array[0..11] of TNewComboBox;
- States, Updates: array[0..11] of TNewStaticText;
- Keys: array[0..11] of String;
+ Checks: array[0..12] of TNewCheckBox;
+ Actions: array[0..12] of TNewComboBox;
+ States, Updates: array[0..12] of TNewStaticText;
+ Keys: array[0..12] of String;
  Count: Integer;
  Loaded, PrivateList, Extracted: Boolean;
 
@@ -89,11 +90,11 @@ begin
  W := Offer.SurfaceWidth;
  Txt(Offer,0,0,W,ScaleY(24),'Launch Control (Test)     |     Versie in deze installer: {#Ver}').Font.Style := [fsBold];
  Info := Txt(Offer,0,ScaleY(31),W,ScaleY(60),'');
- Txt(Offer,0,ScaleY(100),W,ScaleY(24),'Welke onderdelen wil je bekijken?').Font.Style := [fsBold];
- LocalChoice := Choice(ScaleY(130),'Lokale apps en koppelingen bekijken zonder account');
+ Txt(Offer,0,ScaleY(100),W,ScaleY(24),'Ook openbaar: Fotoverkleiner en Caps Lock-helper').Font.Style := [fsBold];
+ LocalChoice := Choice(ScaleY(130),'Openbare en lokale onderdelen bekijken zonder account');
  LocalChoice.Checked := True;
  Extra := Choice(ScaleY(160),'Meer apps via GitHub bekijken (aanmelden indien nodig)');
- Txt(Offer,0,ScaleY(201),W,ScaleY(58),'Klik op Volgende om de apps op deze pc te controleren. Voor de extra pakketten heb je toegang tot de privécatalogus nodig.');
+ Txt(Offer,0,ScaleY(201),W,ScaleY(58),'Kies straks de gewenste onderdelen. De Caps Lock-helper schakelt Caps Lock uit na 10 seconden inactiviteit. Voor Dashboard is toegang tot de privécatalogus nodig.');
  Btn := TNewButton.Create(Offer);
  Btn.Parent := Offer.Surface;
  Btn.SetBounds(0,Offer.SurfaceHeight-ScaleY(34),ScaleX(245),ScaleY(29));
@@ -102,12 +103,12 @@ begin
  Apps := CreateCustomPage(Offer.ID,'Apps en koppelingen','Vink alleen aan wat je wilt wijzigen. Kies de gewenste actie per onderdeel.');
  W := Apps.SurfaceWidth;
  A := W*27 div 100; B := W*52 div 100; C := W*73 div 100;
- H := (Apps.SurfaceHeight-ScaleY(78)) div 12;
+ H := (Apps.SurfaceHeight-ScaleY(78)) div 13;
  Txt(Apps,0,0,A,ScaleY(22),'Onderdeel').Font.Style := [fsBold];
  Txt(Apps,A,0,B-A,ScaleY(22),'Op deze pc').Font.Style := [fsBold];
  Txt(Apps,B,0,C-B,ScaleY(22),'Update').Font.Style := [fsBold];
  Txt(Apps,C,0,W-C,ScaleY(22),'Actie').Font.Style := [fsBold];
- for I := 0 to 11 do begin
+ for I := 0 to 12 do begin
   Y := ScaleY(24)+I*H;
   Checks[I] := TNewCheckBox.Create(Apps);
   Checks[I].Parent := Apps.Surface;
@@ -128,6 +129,7 @@ var E: Integer;
 begin
  if not Extracted then begin
   ExtractTemporaryFile('Appbeheer.ps1');
+  ExtractTemporaryFile('Fotoverkleiner.ps1');
   Extracted := True;
  end;
  Result := Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
@@ -143,9 +145,9 @@ begin
  if Extra.Checked then M := 'Private' else M := 'Local';
  if not RunManager(M) then exit;
  F := ExpandConstant('{tmp}\apps.ini');
- Count := GetIniInt('list','count',0,0,12,F);
+ Count := GetIniInt('list','count',0,0,13,F);
  if Count=0 then exit;
- for I := 0 to 11 do begin
+ for I := 0 to 12 do begin
   Checks[I].Visible := I<Count;
   States[I].Visible := I<Count;
   Updates[I].Visible := I<Count;
@@ -245,6 +247,7 @@ begin
    Restore('lc.ico');
  end;
 end;
+
 
 
 

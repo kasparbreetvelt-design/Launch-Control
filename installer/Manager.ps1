@@ -36,6 +36,12 @@ function Inventory{
    foreach($a in (ReadPrivateCatalog $repo).apps){$available[$a.id]=$a.version}
   }catch{throw ('Privécatalogus niet beschikbaar. '+$_.Exception.Message)}
  }
+ $available.photo='2026.12.16.1'
+ $v=ReadBg
+ $legacy=$v.legacyFolder -or (LegacyRunning)
+ $state=if($legacy){'Multitool aanwezig'}elseif($v.capsEnabled){'Ingeschakeld'}else{'Uitgeschakeld'}
+ $opt=if($legacy){'Behouden'}elseif($v.capsEnabled){'Uitschakelen'}else{'Inschakelen'}
+ [pscustomobject]@{key='caps';name='Caps Lock-helper';state=$state;update='Ingebouwd';options=@($opt);found=''}
  foreach($k in $definitions.Keys){
   $kind=$definitions[$k].Kind
   $valid=ValidateTarget $k
@@ -56,11 +62,20 @@ function Inventory{
   if($valid -and $dir){$opts+='Pakket verwijderen'}
   elseif(($valid -or $found) -and $kind -in 'application','service'){$opts+='Verwijderen via Windows'}
   if($kind -eq 'extension' -and $valid){$opts+='Beheren in Chrome'}
-  [pscustomobject]@{key=$k;name=$(if($available[$k]){"Privé  |  "+$definitions[$k].Name}else{$definitions[$k].Name});state=$state;update=$update;options=$opts;found=$found}
+  [pscustomobject]@{key=$k;name=$(if($k -eq 'photo'){'Fotoverkleiner'}elseif($available[$k]){"Privé  |  "+$definitions[$k].Name}else{$definitions[$k].Name});state=$state;update=$update;options=$opts;found=$found}
  }
 }
 function ApplyLC($row,$action){
- $saved=$false;$k=$row.key;$old=$cfg[$k].Clone()
+ $saved=$false;$k=$row.key
+ if($k -eq 'caps'){
+  if($action -notin $row.options){return 'Status gewijzigd, controleer opnieuw'}
+  $v=ReadBg
+  if($action -eq 'Behouden' -or $v.legacyFolder -or (LegacyRunning)){return 'Bestaande Multitool behouden'}
+  $v.capsEnabled=($action -eq 'Inschakelen')
+  SaveBg $v
+  return 'Opgeslagen. Actief na starten van Launch Control.'
+ }
+ $old=$cfg[$k].Clone()
  if($action -notin $row.options){return 'Status gewijzigd, controleer opnieuw'}
  try{
   switch($action){
@@ -80,7 +95,14 @@ function ApplyLC($row,$action){
    }
    'Koppelen' {$cfg[$k].target=$row.found;$cfg[$k].enabled=$true}
    default {
-    if($action -in 'Updaten','Pakket ophalen','Installeren'){
+    if($k -eq 'photo' -and $action -in 'Updaten','Pakket ophalen','Installeren'){
+     $dir=Join-Path $local ('packages\photo\2026.12.16.1-'+[guid]::NewGuid().ToString('N')+'\Uitgepakt\Fotoverkleiner')
+     New-Item -ItemType Directory -Path $dir -Force|Out-Null
+     $target=Join-Path $dir 'Fotoverkleiner.ps1'
+     Copy-Item -LiteralPath "$PSScriptRoot\Fotoverkleiner.ps1" -Destination $target
+     if((Get-FileHash -LiteralPath $target).Hash -ne '4D4F0B841B472AD3649DCB49329048249E4139FFF5AFC27456D2DED4E81E9957'){throw 'Fotoverkleiner: bestandscontrole mislukt'}
+     $cfg[$k].target=$target
+    }elseif($action -in 'Updaten','Pakket ophalen','Installeren'){
      if(!(GitHubConnected)){LoginPrivate;if(!(GitHubConnected)){return 'Geen aanmelding'}}
      if(!(GetPrivateSource)){[void](FindDashboardCatalog)}
      if((TryPrivateSetup $k) -ne 'done'){return 'Pakket niet opgehaald'}
@@ -128,7 +150,7 @@ if($mode -eq 'Apply'){
 }
 $rows=@(Inventory)
 if($mode -in 'Local','Private','Check','PrivateCheck'){
- if($rows.Count -gt 12){throw 'Te veel onderdelen'}
+ if($rows.Count -gt 13){throw 'Te veel onderdelen'}
  $lines=@('[list]',"count=$($rows.Count)")
  $i=0
  foreach($r in $rows){
@@ -165,3 +187,4 @@ if($mode -in 'Local','Private','Check','PrivateCheck'){
  Msg $_.Exception.Message
  exit 1
 }
+
