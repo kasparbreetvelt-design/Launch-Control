@@ -5,7 +5,7 @@ AppId=KasparTown.LaunchControl.Test
 AppName=Launch Control (Test)
 AppPublisher=KasparTown
 AppVersion={#Ver}
-VersionInfoVersion=2026.12.16.4
+VersionInfoVersion=2026.12.17.2
 DefaultDirName={localappdata}\LaunchControl\Launcher
 DisableDirPage=yes
 DisableProgramGroupPage=yes
@@ -17,7 +17,7 @@ DisableWelcomePage=no
 SetupIconFile=lc.ico
 UninstallDisplayIcon={app}\lc.ico
 OutputDir=Output
-OutputBaseFilename=LaunchControl-Setup-2026.12.16.4
+OutputBaseFilename=LaunchControl-Setup-2026.12.17.2
 Compression=lzma2
 SolidCompression=yes
 CloseApplications=no
@@ -95,7 +95,7 @@ begin
  LocalChoice := Choice(ScaleY(130),'Openbare en lokale onderdelen bekijken zonder account');
  LocalChoice.Checked := True;
  Extra := Choice(ScaleY(160),'Meer apps via GitHub bekijken (aanmelden indien nodig)');
- Txt(Offer,0,ScaleY(201),W,ScaleY(58),'Kies straks de gewenste onderdelen. De Caps Lock-helper schakelt Caps Lock uit na 10 seconden inactiviteit. Voor Dashboard is toegang tot de privécatalogus nodig.');
+ Txt(Offer,0,ScaleY(201),W,ScaleY(58),'Kies straks de gewenste onderdelen. De Caps Lock-helper schakelt Caps Lock uit na 10 seconden inactiviteit. Dashboard met Gmail-teller staat in de privécatalogus.');
  Btn := TNewButton.Create(Offer);
  Btn.Parent := Offer.Surface;
  Btn.SetBounds(0,Offer.SurfaceHeight-ScaleY(34),ScaleX(245),ScaleY(29));

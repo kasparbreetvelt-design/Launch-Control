@@ -28,7 +28,7 @@ function ManagedDir($k){
 function Inventory{
  $known=@{commander="$env:LOCALAPPDATA\DesktopCommander\Remote\DesktopCommander-Remote.cmd";trechter="$env:LOCALAPPDATA\GitHubTrechterV2\App\START_GITHUB_TRECHTER.cmd"}
  $available=@{}
- if($mode -eq 'PrivateCheck'){$available=@{photo='2026.12.08.1';dashboard='7.22-TEST'}}
+ if($mode -eq 'PrivateCheck'){$available=@{photo='2026.12.08.1';dashboard='7.28.23-TEST'}}
  elseif($privateAccess -and !$offline){
   try{
    $repo=GetPrivateSource

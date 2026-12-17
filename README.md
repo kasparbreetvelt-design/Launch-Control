@@ -1,6 +1,8 @@
-﻿# Launch Control voor Windows
+# Launch Control voor Windows
 
-[LaunchControl-Setup-2026.12.16.4.exe](https://github.com/kasparbreetvelt-design/Launch-Control/raw/refs/heads/main/installer/LaunchControl-Setup-2026.12.16.4.exe)
+[LaunchControl-Setup-2026.12.17.2.exe](https://github.com/kasparbreetvelt-design/Launch-Control/raw/refs/heads/main/installer/LaunchControl-Setup-2026.12.17.2.exe)
+
+Setup 2026.12.17.2 haalt Dashboard met Gmail-teller na GitHub-aanmelding uit de privécatalogus. De vorige openbare setup 2026.12.16.4 blijft in de map installer. Laad de uitgepakte extensie via chrome://extensions in ontwikkelaarsmodus.
 
 De Nederlandstalige setup bevat Launch Control 2026.12.10.1 (test). Het bestand is niet digitaal ondertekend.
 
